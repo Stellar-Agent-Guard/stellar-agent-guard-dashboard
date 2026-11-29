@@ -30,7 +30,9 @@ async function ensureWalletConnected(page: Page): Promise<void> {
     await connected.waitFor({ state: "visible" });
   }
   await expect(connected).toBeVisible();
-  await expect(page.getByTitle(MOCK_ADMIN_ADDRESS)).toBeVisible();
+  // The address is also rendered by other panels on this page, so scope the
+  // assertion to the wallet row instead of matching every element with the title.
+  await expect(connected.locator("..").getByTitle(MOCK_ADMIN_ADDRESS)).toBeVisible();
 }
 
 async function selectGuard(page: Page, guard: string): Promise<void> {
@@ -88,13 +90,14 @@ test.describe("E2E panic flow: freeze verification requires fresh on-chain read 
     await dialog.locator("#ack-freeze").check();
     await dialog.getByRole("button", { name: "Sign freeze" }).click();
 
-    // Assert "Freeze NOT confirmed" is shown and verified freeze message NEVER appears
-    await expect(page.getByText("Freeze NOT confirmed")).toBeVisible();
-    await expect(
-      page.getByText(
-        /status\(\)\.admin_frozen reads false — the intended effect is NOT visible on chain/,
-      ),
-    ).toBeVisible();
+    // Assert "Freeze NOT confirmed" is shown and verified freeze message NEVER appears.
+    // The same note is also spoken through the live announcer, so read it from the
+    // visible error panel to keep this assertion unambiguous.
+    const errorNotice = page.locator(".error", { hasText: "Freeze NOT confirmed" });
+    await expect(errorNotice).toBeVisible();
+    await expect(errorNotice.locator("span.tiny")).toContainText(
+      "status().admin_frozen reads false — the intended effect is NOT visible on chain",
+    );
     await expect(page.getByText("Freeze confirmed on chain")).toHaveCount(0);
     await expect(adminFreeze.locator(".v")).toHaveText("clear");
 
