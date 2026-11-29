@@ -5,11 +5,15 @@ import { useFormValidation } from "../lib/guard/useFormValidation.ts";
 import type { PolicyDraft } from "../lib/guard/policyForm.ts";
 import {
   EMPTY_DRAFT,
+  POLICY_DEFAULT_NOTES,
+  POLICY_FIELD_LABELS,
   buildPolicyConfig,
   describeDraft,
   draftFromConfig,
   policyDraftsEqual,
+  policyFieldInputId,
   validatePolicyDraftFields,
+  type PolicyDefaultNote,
 } from "../lib/guard/policyForm.ts";
 import { useUnsavedChangesWarning } from "../lib/guard/useUnsavedChangesWarning.ts";
 import {
@@ -21,11 +25,23 @@ import {
   type SecurityProfile,
 } from "../lib/guard/presets.ts";
 import { installPolicy, revokePolicy } from "../lib/guard/guardOps.ts";
+import { validatePolicy } from "../lib/guard/chain.ts";
+import {
+  preflightDecision,
+  type PolicyRuleGuidance,
+  type PreflightDecision,
+} from "../lib/guard/policyPreflight.ts";
 import { historyShortcut, useHistoryState } from "../lib/guard/useHistoryState.ts";
 import { usePwaActivity } from "../lib/guard/usePwaActivity.ts";
+import { useModalFocus } from "../lib/guard/useModalFocus.ts";
 import { computePolicyDiff, type PolicyDiff } from "../lib/guard/policyDiff.ts";
 import { PolicyDiffModal } from "./PolicyDiffModal.tsx";
+import { PolicyComparisonModal } from "./PolicyComparisonModal.tsx";
+import { PolicyReviewPrintView } from "./PolicyReviewPrintView.tsx";
 import type { InvokeResult } from "../lib/guard/submit.ts";
+import { previewAuthorizationSummary } from "../lib/guard/submit.ts";
+import type { AuthorizationContext } from "../lib/guard/authorizationSummary.ts";
+import { NETWORK } from "../lib/guard/network.ts";
 import {
   policyConfirmed,
   policyFailed,
@@ -43,7 +59,9 @@ import {
   type AssetCapChange,
   type AssetCapImportPreview,
 } from "../lib/guard/assetCapsCsv.ts";
+import { screenDraft, screenKey } from "../lib/guard/securityChecker.ts";
 import { useGuard } from "./GuardProvider.tsx";
+import { MaliciousAddressModal } from "./MaliciousAddressModal.tsx";
 import { ErrorBlock, ScopeNotice, WarningBanner, short, starLink } from "./bits.tsx";
 import { ProtocolFunctionSelector } from "./ProtocolFunctionSelector.tsx";
 import { CsvImportPreview } from "./CsvImportExport.tsx";
@@ -54,7 +72,6 @@ import {
   fetchTokenMetadata,
   type TokenMetadata,
 } from "../lib/guard/tokenMetadata.ts";
-import { NETWORK } from "../lib/guard/network.ts";
 import { classifyFailure } from "../lib/guard/recoveryGuidance.ts";
 import { RecoveryGuidanceBlock } from "./RecoveryGuidance.tsx";
 import { writeControlState } from "../lib/guard/observerMode.ts";
@@ -82,11 +99,22 @@ type PolicyOutcome =
   { kind: "invalid"; issues: string[] } | { kind: "invoked"; result: InvokeResult };
 
 /**
- * What an operator approved: the draft as it stood, and the diff they were shown
- * (none for an export, which writes nothing). It is bound to the guard it was
- * produced for, so it can only ever be spent on that guard.
+ * What an operator approved: the draft as it stood, the diff they were shown
+ * (none for an export, which writes nothing), and the authorization copy they
+ * confirmed next to it. It is bound to the guard it was produced for, so it can
+ * only ever be spent on that guard.
+ *
+ * The authorization travels inside the approval instead of being re-read from the
+ * panel's props when the write runs (issue #343), so what the pipeline checks is
+ * literally what was on screen. A guard, wallet or network that moved while the
+ * dialog was open produces a transaction that no longer matches that copy, and the
+ * write is refused before the wallet is prompted.
  */
-type PolicyApproval = ScopeBound<{ draft: PolicyDraft; diff: PolicyDiff | null }>;
+type PolicyApproval = ScopeBound<{
+  draft: PolicyDraft;
+  diff: PolicyDiff | null;
+  authorization: AuthorizationContext | null;
+}>;
 type PolicyImportApproval = ScopeBound<PolicyDraft>;
 
 /** Speak a policy write's outcome, with the reason when it did not land. */
@@ -161,6 +189,12 @@ export function PolicyForm() {
   usePwaActivity(busy, "write");
   const [outcome, setOutcome] = useState<PolicyOutcome | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The contract's own verdict on the draft at the last install attempt (issue
+  // #259): nothing until a preflight has run, then the failing §8 rule's copy.
+  // Any edit clears it, because an edited draft is a new question to ask.
+  const [preflightIssue, setPreflightIssue] = useState<
+    (PolicyRuleGuidance & { rule: string }) | null
+  >(null);
   // The approval behind the open diff dialog, bound to the guard it was computed
   // for. A stale one is unreachable (see `approval` below), and is cleared outright
   // when the active guard changes.
@@ -186,6 +220,9 @@ export function PolicyForm() {
   // change event on the select.
   const [pendingPreset, setPendingPreset] = useState<PolicyPreset | null>(null);
   const [pendingPolicyImport, setPendingPolicyImport] = useState<PolicyImportApproval | null>(null);
+  const [revealedIssueField, setRevealedIssueField] = useState<keyof PolicyDraft | null>(null);
+  const [showProfileComparison, setShowProfileComparison] = useState(false);
+  const [showPrintReview, setShowPrintReview] = useState(false);
   // ── Which guard everything on this form belongs to ──────────────────────
   // The active guard is shared application context: the operator, another tab or
   // a link can change it while a draft, an approval or a write is still live.
@@ -214,8 +251,11 @@ export function PolicyForm() {
     setPendingApproval(null);
     setOutcome(null);
     setError(null);
+    setPreflightIssue(null);
     setPendingPreset(null);
     setPendingPolicyImport(null);
+    setShowPrintReview(false);
+    setShowProfileComparison(false);
     setAssetCapChanges({});
   }
   const approval = valueInScope(pendingApproval, activeScope);
@@ -240,6 +280,7 @@ export function PolicyForm() {
     else if (draft === null) setDraftBaseKey(installedKey);
     pushDraft(next);
     setDraftScope(next === null ? null : activeScope);
+    setPreflightIssue(null);
   }
 
   /** Coalesced text edit. Refused while the draft belongs to another guard. */
@@ -248,6 +289,7 @@ export function PolicyForm() {
     if (draft === null) setDraftBaseKey(installedKey);
     editDraftRaw(next);
     setDraftScope(activeScope);
+    setPreflightIssue(null);
   }
 
   /** The explicit discard: the only way an edit for another guard is dropped. */
@@ -266,55 +308,16 @@ export function PolicyForm() {
 
   const confirmingPreset = pendingPreset !== null;
 
-  // Same focus discipline as the freeze dialog: move focus into the modal, keep
-  // Tab inside it, close on Escape, and return focus to the select afterwards.
-  useEffect(() => {
-    if (!confirmingPreset) return;
-    const dialog = presetDialog.current;
-    if (!dialog) return;
-
-    const focusables = () =>
-      Array.from(
-        dialog.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-        ),
-      );
-
-    dialog.focus();
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setPendingPreset(null);
-        return;
-      }
-      if (event.key !== "Tab") return;
-      const items = focusables();
-      if (items.length === 0) {
-        event.preventDefault();
-        dialog.focus();
-        return;
-      }
-      const first = items[0]!;
-      const last = items[items.length - 1]!;
-      const active = document.activeElement as HTMLElement | null;
-      const inside = active !== null && dialog.contains(active);
-      if (event.shiftKey && (active === first || !inside)) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && (active === last || !inside)) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown, true);
-      // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberate late ref read, see PanicPanel
-      presetSelect.current?.focus();
-    };
-  }, [confirmingPreset]);
+  // Same focus discipline as the freeze dialog (shared hook): move focus into
+  // the modal, keep Tab inside it, close on Escape, and return focus to the
+  // select afterwards. The hook's dialog stack keeps this trap inert while a
+  // dialog above it (e.g. the secret-key alert) owns the keyboard.
+  useModalFocus({
+    open: confirmingPreset,
+    containerRef: presetDialog,
+    returnFocusRef: presetSelect,
+    onDismiss: () => setPendingPreset(null),
+  });
 
   function applyPreset(preset: PolicyPreset) {
     setDraft(draftFromPreset(preset));
@@ -323,6 +326,17 @@ export function PolicyForm() {
     setError(null);
     setPendingPreset(null);
   }
+
+  // The flagged-address gate (issue #146). A hit on the embedded warning registry
+  // must not reach a signature prompt, so a submit is intercepted and turned into
+  // the warning modal until the operator has cleared both of its gates.
+  //
+  // `clearedKey` rather than a boolean, because consent is to a specific list of
+  // addresses: confirming the policy above and then appending another flagged
+  // address re-arms the gate instead of riding in on the earlier approval.
+  const [clearedKey, setClearedKey] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<null | { exportOnly: boolean }>(null);
+  const submitRef = useRef<HTMLButtonElement>(null);
 
   // Editing starts from the policy that is actually installed, not from an empty
   // form that looks like a reset. With nothing installed yet, it starts empty.
@@ -416,6 +430,13 @@ export function PolicyForm() {
 
   const validation = buildPolicyConfig(effective);
   const issues = validation.ok ? [] : validation.issues;
+
+  // Screened during render, like the validation above it, so the warning and the
+  // disabled state can never disagree about what the draft contains.
+  const screen = screenDraft(effective);
+  const screenFingerprint = screenKey(effective);
+  const awaitingOverride = screen.flagged && clearedKey !== screenFingerprint;
+
   const fieldErrors = useFormValidation(effective, validatePolicyDraftFields);
   // A draft that has been typed back to exactly what is installed loses
   // nothing on navigation, so it is not unsaved work. Held drafts for another
@@ -431,7 +452,10 @@ export function PolicyForm() {
   // other write control in the console (issue #101).
   const installControl = writeControlState(wallet, {
     busy,
-    extraDisabled: issues.length > 0 || draftForOtherGuard,
+    // A failing preflight blocks submission (issue #259). The block is cleared
+    // by the next edit, which is also the only thing that could change the
+    // verdict — re-signing an unchanged config would fail the same rule.
+    extraDisabled: issues.length > 0 || draftForOtherGuard || preflightIssue !== null,
     label: "install the policy",
   });
   const exportControl = writeControlState(wallet, {
@@ -551,6 +575,34 @@ export function PolicyForm() {
   }
 
   /**
+   * The single entry point for both policy-write buttons.
+   *
+   * A draft carrying a flagged address is diverted to the warning modal instead
+   * of reaching the wallet. XDR export is gated by the same path on purpose: an
+   * exported envelope is a policy update too, and it is the one an operator
+   * signs later on a hardware wallet, out of reach of this warning.
+   */
+  function requestSubmit(exportOnly: boolean) {
+    if (awaitingOverride) {
+      setPendingAction({ exportOnly });
+      return;
+    }
+    void submit(exportOnly);
+  }
+
+  function proceedDespiteFlaggedAddresses() {
+    const action = pendingAction;
+    if (!action) return;
+    setClearedKey(screenFingerprint);
+    setPendingAction(null);
+    void submit(action.exportOnly);
+  }
+
+  function cancelOverride() {
+    setPendingAction(null);
+  }
+
+  /**
    * A signed `set_policy` is what the guard enforces from then on, so an install
    * stops here to show the operator the diff first. Exporting XDR writes nothing
    * and needs no confirmation.
@@ -559,18 +611,52 @@ export function PolicyForm() {
     if (draftForOtherGuard) return;
     if (!exportOnly) {
       if (!validation.ok) return;
+      // Preflight before anything is shown for signing (issue #259): the
+      // contract dry-runs these exact bytes against its own §8 rules, so the
+      // operator sees which rule would reject the policy without spending a
+      // signature to find out. It is a read — no auth, no events, no writes —
+      // and an unavailable read leaves the verdict open rather than blocking:
+      // `set_policy` still rejects with `invalid_config` on chain, which is the
+      // guarantee clients running an older contract keep.
+      let verdict: PreflightDecision = { kind: "allow" };
+      setBusy(true);
+      try {
+        verdict = preflightDecision(await validatePolicy(server, guard, validation.scval));
+      } catch {
+        // No verdict is available; the write proceeds and the contract guards.
+      } finally {
+        setBusy(false);
+      }
+      if (verdict.kind === "block") {
+        setPreflightIssue({ rule: verdict.rule, field: verdict.field, message: verdict.message });
+        return;
+      }
+      setPreflightIssue(null);
       const installed =
         snapshot?.policy.ok && snapshot.policy.value !== null ? snapshot.policy.value : null;
-      // The approval carries the draft it was shown for and the guard it is for.
+      // The approval carries the draft it was shown for, the guard it is for, and
+      // the authorization the operator read in the dialog. That summary is read out
+      // of a transaction built by the same builder the write will use, so "this
+      // account signs set_policy on this guard, on this network" is a fact about the
+      // envelope rather than a restatement of what the form thinks it is sending.
       setPendingApproval(
         bindToScope(activeScope, {
           draft: effective,
           diff: computePolicyDiff(installed, validation.config),
+          authorization: previewAuthorizationSummary({
+            contract: guard,
+            fn: "set_policy",
+            admin: wallet?.address ?? "",
+            passphrase: NETWORK.passphrase,
+          }),
         }),
       );
       return;
     }
-    await runInstall(true, bindToScope(activeScope, { draft: effective, diff: null }));
+    await runInstall(
+      true,
+      bindToScope(activeScope, { draft: effective, diff: null, authorization: null }),
+    );
   }
 
   /**
@@ -596,6 +682,11 @@ export function PolicyForm() {
             guard: target,
             draft: approved.value.draft,
             exportOnly,
+            // An install carries the summary the operator confirmed, including when
+            // that summary was `null` — nothing shown means nothing confirmed, and the
+            // pipeline refuses it rather than signing. An XDR export asks the wallet
+            // for no signature at all, so it has nothing to carry.
+            ...(exportOnly ? {} : { authorization: approved.value.authorization }),
           }),
       });
       if (run.kind === "stale") {
@@ -696,8 +787,16 @@ export function PolicyForm() {
     else redoEdit();
   }
 
+  function issueForField(field: keyof PolicyDraft): string | undefined {
+    return issues.find((issue) => issue.field === field)?.message;
+  }
+
+  function visibleError(field: keyof PolicyDraft): string | undefined {
+    return fieldErrors[field] ?? (revealedIssueField === field ? issueForField(field) : undefined);
+  }
+
   function validationAttributes(field: keyof PolicyDraft) {
-    const error = fieldErrors[field];
+    const error = visibleError(field);
     return {
       "aria-invalid": error ? true : undefined,
       "aria-describedby": error ? `policy-error-${field}` : undefined,
@@ -705,12 +804,25 @@ export function PolicyForm() {
   }
 
   function fieldError(field: keyof PolicyDraft) {
-    const error = fieldErrors[field];
+    const error = visibleError(field);
     return error ? (
       <span className="field-error tiny" id={`policy-error-${field}`} role="status">
         {error}
       </span>
     ) : null;
+  }
+
+  function focusIssue(field: keyof PolicyDraft): void {
+    const message = issueForField(field);
+    if (!message) return;
+    setRevealedIssueField(field);
+    document.getElementById(policyFieldInputId(field))?.focus();
+    announce(`${POLICY_FIELD_LABELS[field]}: ${message}`);
+  }
+
+  function defaultNote(field: keyof PolicyDraft) {
+    const note = POLICY_DEFAULT_NOTES.find((candidate) => candidate.field === field);
+    return note ? <PolicyDefaultNote note={note} /> : null;
   }
 
   return (
@@ -823,6 +935,15 @@ export function PolicyForm() {
           <button className="secondary" type="button" onClick={exportPolicyJson} disabled={busy}>
             Export Policy JSON
           </button>
+          <button
+            className="secondary"
+            type="button"
+            onClick={() => setShowProfileComparison(true)}
+            disabled={busy}
+            title="Compare policy profiles side-by-side without applying"
+          >
+            Compare Profiles
+          </button>
           <input
             ref={policyJsonInput}
             type="file"
@@ -878,6 +999,7 @@ export function PolicyForm() {
               <span className="lbl">Per-transaction cap (blank = off)</span>
               <input
                 {...validationAttributes("perTxCap")}
+                id={policyFieldInputId("perTxCap")}
                 value={effective.perTxCap}
                 inputMode="numeric"
                 onChange={(event) => set("perTxCap", event.target.value, "text")}
@@ -885,12 +1007,14 @@ export function PolicyForm() {
               />
               {fieldError("perTxCap")}
               <span className="hint">Largest single SAC transfer the account will authorize.</span>
+              {defaultNote("perTxCap")}
             </label>
 
             <label className="field">
               <span className="lbl">Rolling-window cap (blank = off)</span>
               <input
                 {...validationAttributes("windowCap")}
+                id={policyFieldInputId("windowCap")}
                 value={effective.windowCap}
                 inputMode="numeric"
                 onChange={(event) => set("windowCap", event.target.value, "text")}
@@ -901,12 +1025,14 @@ export function PolicyForm() {
                 Total spend allowed inside a genuinely rolling window — not a fixed bucket that
                 resets.
               </span>
+              {defaultNote("windowCap")}
             </label>
 
             <label className="field">
               <span className="lbl">Rolling-window length (seconds)</span>
               <input
                 {...validationAttributes("windowSecs")}
+                id={policyFieldInputId("windowSecs")}
                 value={effective.windowSecs}
                 inputMode="numeric"
                 onChange={(event) => set("windowSecs", event.target.value, "text")}
@@ -914,12 +1040,14 @@ export function PolicyForm() {
               />
               {fieldError("windowSecs")}
               <span className="hint">How far back the rolling sum looks.</span>
+              {defaultNote("windowSecs")}
             </label>
 
             <label className="field">
               <span className="lbl">Dead-man grace (seconds, blank = off)</span>
               <input
                 {...validationAttributes("dmsGraceSecs")}
+                id={policyFieldInputId("dmsGraceSecs")}
                 value={effective.dmsGraceSecs}
                 inputMode="numeric"
                 onChange={(event) => set("dmsGraceSecs", event.target.value, "text")}
@@ -930,12 +1058,14 @@ export function PolicyForm() {
                 Freeze the account automatically if the agent has not heartbeated within this many
                 seconds.
               </span>
+              {defaultNote("dmsGraceSecs")}
             </label>
 
             <span className="lbl">Active from / until (unix seconds, blank = unrestricted)</span>
             <div className="row form-inline-row" style={{ marginBottom: 12 }}>
               <input
                 {...validationAttributes("activeFrom")}
+                id={policyFieldInputId("activeFrom")}
                 value={effective.activeFrom}
                 inputMode="numeric"
                 onChange={(event) => set("activeFrom", event.target.value, "text")}
@@ -944,6 +1074,7 @@ export function PolicyForm() {
               />
               <input
                 {...validationAttributes("activeUntil")}
+                id={policyFieldInputId("activeUntil")}
                 value={effective.activeUntil}
                 inputMode="numeric"
                 onChange={(event) => set("activeUntil", event.target.value, "text")}
@@ -953,6 +1084,8 @@ export function PolicyForm() {
             </div>
             {fieldError("activeFrom")}
             {fieldError("activeUntil")}
+            {defaultNote("activeFrom")}
+            {defaultNote("activeUntil")}
           </div>
 
           <div>
@@ -960,6 +1093,7 @@ export function PolicyForm() {
               <span className="lbl">Assets — SAC token contracts (one per line)</span>
               <textarea
                 {...validationAttributes("assets")}
+                id={policyFieldInputId("assets")}
                 rows={3}
                 value={effective.assets}
                 onChange={(event) => set("assets", event.target.value, "text")}
@@ -969,6 +1103,7 @@ export function PolicyForm() {
               <span className="hint">
                 Transfers of these tokens get full recipient and amount enforcement.
               </span>
+              {defaultNote("assets")}
             </label>
 
             <div className="field">
@@ -977,6 +1112,7 @@ export function PolicyForm() {
                 Bulk-edit asset contract addresses and positive stroop caps. Imported rows are
                 merged by contract address.
               </span>
+              {defaultNote("assetCaps")}
               {metadataNotice && (
                 <div className="notice" role="status">
                   <strong>Token metadata</strong>
@@ -1066,6 +1202,7 @@ export function PolicyForm() {
                         <td>
                           <input
                             {...validationAttributes("assetCaps")}
+                            id={index === 0 ? policyFieldInputId("assetCaps") : undefined}
                             aria-label={`Asset contract ${index + 1}`}
                             value={row.assetContractAddress}
                             onChange={(event) => {
@@ -1197,12 +1334,14 @@ export function PolicyForm() {
               <span className="lbl">Recipients (one per line)</span>
               <textarea
                 {...validationAttributes("recipients")}
+                id={policyFieldInputId("recipients")}
                 rows={3}
                 value={effective.recipients}
                 onChange={(event) => set("recipients", event.target.value, "text")}
                 placeholder="GAOBCRXTCO4ZCBNHALJUMJJ5JDXNOUZ7U6VZJX4UBTXAHQEO66IPU6PH"
               />
               {fieldError("recipients")}
+              {defaultNote("recipients")}
             </label>
 
             <div className="checkline">
@@ -1218,12 +1357,14 @@ export function PolicyForm() {
                   With this off, a transfer to an address that is not listed is refused.
                 </span>
               </label>
+              {defaultNote("allowAnyRecipient")}
             </div>
 
             <label className="field">
               <span className="lbl">Protocols — allowlisted contracts (one per line)</span>
               <textarea
                 {...validationAttributes("protocols")}
+                id={policyFieldInputId("protocols")}
                 rows={3}
                 value={effective.protocols}
                 onChange={(event) => set("protocols", event.target.value, "text")}
@@ -1234,6 +1375,7 @@ export function PolicyForm() {
                 Calls to contracts outside this list are refused. Window and pause state still apply
                 to these calls; per-call amount and recipient limits do not.
               </span>
+              {defaultNote("protocols")}
             </label>
 
             {/* The picker reads each contract's spec from chain, so a typo'd
@@ -1255,32 +1397,83 @@ export function PolicyForm() {
                   Installs the policy but refuses every call until resumed.
                 </span>
               </label>
+              {defaultNote("paused")}
             </div>
           </div>
         </div>
       </fieldset>
 
-      <h3>Review</h3>
-      <p className="tiny mono">{describeDraft(effective)}</p>
-
       {issues.length > 0 && (
-        <div className="error">
-          <span className="t">This policy is not valid yet</span>
+        <div className="error" role="alert" data-testid="policy-validation-summary">
+          <span className="t">This policy is not valid yet — fix these fields before review</span>
           <ul style={{ margin: "4px 0 0 16px", padding: 0 }}>
             {issues.map((issue) => (
               <li key={`${issue.field}-${issue.message}`} className="tiny">
-                {issue.message}
+                <a
+                  href={`#${policyFieldInputId(issue.field)}`}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    focusIssue(issue.field);
+                  }}
+                >
+                  {POLICY_FIELD_LABELS[issue.field]}
+                </a>
+                : {issue.message}
               </li>
             ))}
           </ul>
         </div>
       )}
 
+      <h3>Review</h3>
+      <p className="tiny mono">{describeDraft(effective)}</p>
+
+      {/* The contract's own verdict on the draft when it names a failing §8
+        rule (issue #259). Local validation only knows what the form can
+        express; this is the guard saying which rule *it* would reject — so it
+        blocks the install until the draft is edited, which is also the only
+        thing that could change the verdict. */}
+      {preflightIssue && (
+        <div className="error">
+          <span className="t">The guard would reject this policy</span>
+          <p className="tiny" style={{ margin: "4px 0 0" }}>
+            <strong>{preflightIssue.field}:</strong> {preflightIssue.message}
+          </p>
+          <p className="tiny" style={{ margin: "4px 0 0" }}>
+            Nothing was signed or submitted. Fix the field above and sign again.
+          </p>
+        </div>
+      )}
+
+      {screen.flagged && (
+        <div className="error" role="status">
+          <span className="t">
+            {screen.findings.length === 1
+              ? "1 address in this policy is on the warning registry"
+              : `${screen.findings.length} addresses in this policy are on the warning registry`}
+          </span>
+          <ul style={{ margin: "4px 0 0 16px", padding: 0 }}>
+            {screen.findings.map((finding) => (
+              <li key={`${finding.field}-${finding.address}-${finding.entered}`} className="tiny">
+                <span className="mono">{finding.address}</span> in {finding.field} —{" "}
+                {finding.entry.reason}
+              </li>
+            ))}
+          </ul>
+          <span className="tiny">
+            {awaitingOverride
+              ? "Signing will require an explicit override in a warning dialog."
+              : `Override recorded for this address list. Editing the addresses above will ask again. Registry ${screen.version}.`}
+          </span>
+        </div>
+      )}
+
       <div className="form-actions row" style={{ marginTop: 14 }}>
         <button
+          ref={submitRef}
           disabled={installControl.disabled}
           title={installControl.title}
-          onClick={() => void submit()}
+          onClick={() => requestSubmit(false)}
         >
           {busy ? "Working…" : "Sign and install policy"}
         </button>
@@ -1288,7 +1481,7 @@ export function PolicyForm() {
           className="secondary"
           disabled={exportControl.disabled}
           title={exportControl.title}
-          onClick={() => void submit(true)}
+          onClick={() => requestSubmit(true)}
         >
           Export XDR
         </button>
@@ -1320,6 +1513,15 @@ export function PolicyForm() {
           title="Discard edits and load the policy currently installed on chain"
         >
           Load installed
+        </button>
+        <button
+          className="secondary"
+          type="button"
+          onClick={() => setShowPrintReview(true)}
+          disabled={busy || draftForOtherGuard}
+          title="Open read-only printable review of proposed policy draft"
+        >
+          Review & Print
         </button>
       </div>
 
@@ -1400,6 +1602,15 @@ export function PolicyForm() {
         <ErrorBlock title="The policy write did not complete" detail={error} context="write" />
       )}
 
+      {pendingAction && (
+        <MaliciousAddressModal
+          screen={screen}
+          onCancel={cancelOverride}
+          onProceed={proceedDespiteFlaggedAddresses}
+          returnFocusTo={submitRef}
+        />
+      )}
+
       {outcome?.kind === "invoked" && (
         <OutcomeBlock result={outcome.result} verb="set_policy" onClose={() => setOutcome(null)} />
       )}
@@ -1422,8 +1633,34 @@ export function PolicyForm() {
       {approval && approval.diff && pendingApproval && (
         <PolicyDiffModal
           diff={approval.diff}
+          authorization={approval.authorization}
+          expectedAccount={wallet?.address}
+          signerAccount={wallet?.address}
+          network={NETWORK.name}
           onConfirm={() => void runInstall(false, pendingApproval)}
           onCancel={() => setPendingApproval(null)}
+        />
+      )}
+
+      {showProfileComparison && (
+        <PolicyComparisonModal
+          currentDraftConfig={validation.ok ? validation.config : null}
+          installedConfig={
+            snapshot?.policy.ok && snapshot.policy.value !== null ? snapshot.policy.value : null
+          }
+          activeGuard={guard}
+          activeNetwork={NETWORK.name}
+          onClose={() => setShowProfileComparison(false)}
+        />
+      )}
+
+      {showPrintReview && (
+        <PolicyReviewPrintView
+          draft={effective}
+          guard={guard}
+          network={NETWORK.name}
+          validationOverride={validation}
+          onClose={() => setShowPrintReview(false)}
         />
       )}
     </div>
@@ -1437,6 +1674,17 @@ export function PolicyForm() {
  */
 function isContractAddress(value: string): boolean {
   return /^C[A-Z2-7]{55}$/.test(value.trim());
+}
+
+function PolicyDefaultNote({ note }: { note: PolicyDefaultNote }) {
+  return (
+    <span className="hint" data-testid={`policy-default-note-${note.field}`}>
+      Default: {note.meaning}{" "}
+      <a href={note.sourceUrl} target="_blank" rel="noreferrer">
+        {note.sourceLabel}
+      </a>
+    </span>
+  );
 }
 
 /**
@@ -1545,6 +1793,19 @@ export function OutcomeBlock({
             context: "write",
           })}
         />
+      </div>
+    );
+  }
+  if (result.kind === "ambiguous") {
+    return (
+      <div className="error">
+        <span className="t">
+          Broadcast with no answer — the policy may or may not have changed: {starLink(result.hash)}
+        </span>
+        <span className="mono tiny">
+          {result.detail} — re-read the contract, or look this hash up on the explorer, before
+          sending anything again.
+        </span>
       </div>
     );
   }
