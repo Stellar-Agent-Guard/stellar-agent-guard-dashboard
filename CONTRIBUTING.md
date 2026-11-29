@@ -4,6 +4,16 @@
 that holds no keys and runs no server code, so most changes are UI, client-side Soroban
 RPC, or tests.
 
+## Artifact Pin Changes
+
+> **Changing the pinned WASM identity affects deployment trust and requires coordinated,
+> evidence-backed review.** Before opening a PR that modifies the pinned artifact, complete
+> the **Artifact Pin Change Checklist** in `docs/operations/artifact-pin-checklist.md` and
+> reference it in your PR description.
+
+All PRs that change the pinned artifact must satisfy every item in the checklist. Pull
+requests that do not will be returned for completion.
+
 ## First run (local development walkthrough)
 
 This is a pure client-side Next.js app: there is no backend, database or API route to
@@ -113,17 +123,20 @@ npm run check:docs-scripts  # validates README.md + CONTRIBUTING.md references
 What each gate is for — a failure names the gate that caught it, so this table is the
 single home for the explanations rather than a second copy elsewhere in the docs:
 
-| Gate                         | Catches                                                                                                                                       |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm run typecheck`          | Type drift the bundler would otherwise erase: a changed SDK return shape, a prop that no longer exists, a narrowed union.                     |
-| `npm run lint`               | React/Next hook-order problems, unused imports, and the repository's module-boundary rules.                                                   |
-| `npm run format:check`       | Stylistic drift Prettier owns; a format failure is retried with `npm run format`, not hand-edited.                                            |
-| `npm test`                   | Unit and fuzz behaviour: encoders/decoders, policy validation, race handling, component wiring (the suite runs each file in its own process). |
-| `npm run test:e2e`           | Real browser flows against a mocked chain: guard lifecycle, policy writes, telemetry filtering/export.                                        |
-| `npm run build`              | Production compilation, route rendering and the static-export boundary.                                                                       |
-| `npm run check:no-server`    | An accidental route handler, middleware file or server action — the zero-backend boundary is architectural.                                   |
-| `npm run test:docs`          | Broken relative links and section anchors in Markdown.                                                                                        |
-| `npm run check:docs-scripts` | A `npm run …` reference in README/CONTRIBUTING whose script no longer exists.                                                                 |
+| Gate                           | Catches                                                                                                                                       |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run typecheck`            | Type drift the bundler would otherwise erase: a changed SDK return shape, a prop that no longer exists, a narrowed union.                     |
+| `npm run lint`                 | React/Next hook-order problems, unused imports, and the repository's module-boundary rules.                                                   |
+| `npm run format:check`         | Stylistic drift Prettier owns; a format failure is retried with `npm run format`, not hand-edited.                                            |
+| `npm test`                     | Unit and fuzz behaviour: encoders/decoders, policy validation, race handling, component wiring (the suite runs each file in its own process). |
+| `npm run test:e2e`             | Real browser flows against a mocked chain: guard lifecycle, policy writes, telemetry filtering/export.                                        |
+| `npm run build`                | Production compilation, route rendering and the static-export boundary.                                                                       |
+| `npm run check:no-server`      | An accidental route handler, middleware file or server action — the zero-backend boundary is architectural.                                   |
+| `npm run check:sdk-provenance` | The vendored SDK tarball no longer matching `vendor/sdk-provenance.json` or the lockfile (hashed only, never unpacked).                       |
+| `npm run check:doc-routes`     | A README route with no page under `app/`, or a page the README does not document.                                                             |
+| `npm run check:security-scan`  | Secret-like content in the tree. Prints rule, path and line, never the match, and writes a job summary in CI.                                 |
+| `npm run test:docs`            | Broken relative links and section anchors in Markdown.                                                                                        |
+| `npm run check:docs-scripts`   | A `npm run …` reference in README/CONTRIBUTING whose script no longer exists.                                                                 |
 
 ### Visual regression baselines
 
@@ -162,6 +175,16 @@ These extra scripts are not part of the CI gate:
   events in 30s with FPS/heap assertions); frame-rate numbers depend on the
   runner's hardware, so it is measured locally and never gates a merge.
 
+### Test fixtures
+
+Shared fixtures (`tests/fixtures/`, `tests/mocks/`, `tests/e2e/rpcFixtures.ts`,
+`lib/guard/demoFixtures.ts`) follow one workflow: record where the bytes came from,
+commit public testnet data only (never a secret seed or `.env.phase3`), update the
+mirrored SDK vocabulary in the same PR as an SDK bump, and run the focused check for the
+fixture you touched. See [`docs/operations/test-fixtures.md`](./docs/operations/test-fixtures.md).
+`node --import tsx --test tests/unit/fixtureProvenance.test.ts` enforces its inventory,
+the redaction scan and the vocabulary match.
+
 ### Lockfile ride-along rule
 
 `package-lock.json` is committed and is the reproducibility contract (`npm ci` is the
@@ -192,6 +215,9 @@ inventory is:
 | `build`                                   | Yes — verification block                                        | documented                                                             |
 | `lint`                                    | Yes — verification block                                        | documented                                                             |
 | `typecheck`                               | Yes — verification block                                        | documented                                                             |
+| `check:sdk-provenance`                    | Yes — verification table                                        | documented                                                             |
+| `check:doc-routes`                        | Yes — verification table                                        | documented                                                             |
+| `check:security-scan`                     | Yes — verification table                                        | documented                                                             |
 | `check:docs-scripts`                      | Yes — this section and the Documentation links section          | documented                                                             |
 | `format`                                  | Yes — lockfile section                                          | documented                                                             |
 | `changelog`                               | Yes — lockfile section and Changelog section                    | documented                                                             |
@@ -324,8 +350,31 @@ named exactly **`ci`**. The `ci` workflow runs typecheck, lint, the unit tests, 
 production build, a dedicated step that re-checks the enforcement-scope statement in
 `README.md` and `SPEC.md` against the canonical constant in `lib/guard/network.ts`
 (`tests/unit/scopeStatement.test.ts`), and the Playwright end-to-end suites
-(`npm run test:e2e`, headless Chromium against a mocked chain). Rewording the boundary fails CI, which is the
+(`npm run test:e2e`, headless Chromium against a mocked chain). That suite includes
+`tests/e2e/smoke.spec.ts`, which loads every primary route — `/`, `/configure`, `/deploy`,
+`/fleet` and `/panic` — without a wallet and fails on a page error or a hydration mismatch,
+plus a chain-unreachable case that asserts a failed read is surfaced rather than rendered as
+zeros. Rewording the boundary fails CI, which is the
 point — see [Enforcement scope](README.md#enforcement-scope--read-this-before-relying-on-the-caps).
+
+## Adding a read panel
+
+A new panel that shows chain state follows the read-panel contract in
+[`docs/guides/adding-a-read-panel.md`](./docs/guides/adding-a-read-panel.md). In short:
+
+- **Typed outcomes** — every read returns `ReadResult<T>`; pending, failed and resolved (including a
+  genuine empty or zero) render differently, and no branch defaults a failure to `0`.
+- **Freshness** — a resolved value carries when it was read and the panel shows it; a failed refresh
+  is labelled, never left looking live.
+- **Cancellation** — a response for a guard, network or RPC server the operator has left is dropped
+  and not announced (the `GuardProvider` read epoch, guard-keyed state, or `lib/guard/guardScoped.ts`).
+- **Accessible errors** — failures go through `Read` / `ReadWithRetry` / `ErrorBlock` in
+  `components/bits.tsx`, name the read, and retry only that read.
+- **Tests** — the pending, failed, empty, stale-after-switch and retry cases each have a unit test.
+
+The page quotes `GuardProvider.refresh()` and `SetupWizard` as the reference implementation, and
+`tests/unit/readPanelContract.test.ts` fails if those quotes, or any file or symbol the page cites,
+drift from the code. Copy the checklist at the end of the page into the PR description.
 
 ## Keeping docs true to the code
 
