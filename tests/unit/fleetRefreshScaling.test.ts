@@ -106,7 +106,11 @@ describe("fleet refresh scaling", () => {
         `peak ${probe.maxInFlight()} reads in flight exceeds the cap of ${DEFAULT_FLEET_PROBE_CONCURRENCY}`,
       );
       if (size >= DEFAULT_FLEET_PROBE_CONCURRENCY) {
-        assert.equal(probe.maxInFlight(), DEFAULT_FLEET_PROBE_CONCURRENCY, "the cap is used, not undershot");
+        assert.equal(
+          probe.maxInFlight(),
+          DEFAULT_FLEET_PROBE_CONCURRENCY,
+          "the cap is used, not undershot",
+        );
       }
       rows.forEach((row, i) => {
         assert.equal(row.contact.address, contacts[i]!.address, "rows stay in registry order");
