@@ -124,7 +124,7 @@ function rowFields(event: GuardEvent): Record<TelemetryExportColumn, string> {
     ledger_closed_at: canonicalUtc(event.ledgerClosedAt),
     transaction_hash: event.transactionHash ?? "",
     contract_id: event.contractId ?? "",
-    data: dataJson(event.data),
+    data: redactDiagnostics(dataJson(event.data)),
     observed_at: canonicalUtc(event.observedAt),
   };
 }

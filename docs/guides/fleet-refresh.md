@@ -6,12 +6,12 @@ Public endpoints rate-limit a burst like that, and slow ones time out.
 
 ## Concurrency cap
 
-`pollFleet` reads at most `FLEET_POLL_CONCURRENCY` (6) guards at a time. Further
+`pollFleet` reads at most `DEFAULT_FLEET_PROBE_CONCURRENCY` (5) guards at a time. Further
 reads wait for a free slot. As a result:
 
-- Refresh time grows roughly linearly with registry size: about `ceil(n / 6)`
+- Refresh time grows roughly linearly with registry size: about `ceil(n / 5)`
   rounds of the slowest read.
-- The RPC endpoint never sees more than six snapshot reads in flight from one
+- The RPC endpoint never sees more than five snapshot reads in flight from one
   tab.
 - Every guard gets exactly one row, in address-book order. A guard whose read
   fails gets a row with its error instead of failing the whole refresh, and

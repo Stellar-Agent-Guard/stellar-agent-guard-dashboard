@@ -272,3 +272,14 @@ field-level issue rather than silently dropping a bad entry.
 > policy JSON files are interchange artifacts or historical logs only. They must
 > never stand in for a live read of the chain: every displayed state and every
 > policy write reads directly from Soroban RPC (`status()` and `policy()`).
+
+## Secrets never leave in an export
+
+Every download is public data only. The CSV and JSON exports above carry no
+decoded event payload at all. The telemetry CSV/NDJSON and the NDJSON audit log
+do carry the decoded body (`data`), and any secret-shaped value in it is
+replaced with `[REDACTED]` before the file is written: a Stellar secret seed,
+a credential in a URL query or basic-auth part, or a bearer token. Public
+identifiers (`G…` accounts, `C…` contracts, transaction hashes) are kept.
+`tests/unit/artifactSecrets.test.ts` seeds secret-shaped values into every
+artifact writer and scans the output.

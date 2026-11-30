@@ -1,7 +1,7 @@
 /**
  * Fleet refresh time as the registry grows (issue #549).
  *
- * `pollFleet` reads one snapshot per guard, at most `FLEET_POLL_CONCURRENCY`
+ * `pollFleet` reads one snapshot per guard, at most `DEFAULT_FLEET_PROBE_CONCURRENCY`
  * at a time. This benchmark drives it with synthetic registries of growing
  * size and a fake snapshot reader with mixed latency (fast, slow and failing
  * guards), and asserts what an operator and the RPC endpoint care about:
@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { rpc } from "@stellar/stellar-sdk";
 import type { Contact } from "../../lib/guard/addressBook.ts";
-import { FLEET_POLL_CONCURRENCY, pollFleet } from "../../lib/guard/fleet.ts";
+import { DEFAULT_FLEET_PROBE_CONCURRENCY, pollFleet } from "../../lib/guard/fleet.ts";
 import type { GuardSnapshot } from "../../lib/guard/guardOps.ts";
 
 const SIZES = [1, 10, 50, 200] as const;
@@ -102,11 +102,11 @@ describe("fleet refresh scaling", () => {
       assert.equal(rows.length, size);
       assert.equal(probe.calls(), size, "every guard is read exactly once");
       assert.ok(
-        probe.maxInFlight() <= FLEET_POLL_CONCURRENCY,
-        `peak ${probe.maxInFlight()} reads in flight exceeds the cap of ${FLEET_POLL_CONCURRENCY}`,
+        probe.maxInFlight() <= DEFAULT_FLEET_PROBE_CONCURRENCY,
+        `peak ${probe.maxInFlight()} reads in flight exceeds the cap of ${DEFAULT_FLEET_PROBE_CONCURRENCY}`,
       );
-      if (size >= FLEET_POLL_CONCURRENCY) {
-        assert.equal(probe.maxInFlight(), FLEET_POLL_CONCURRENCY, "the cap is used, not undershot");
+      if (size >= DEFAULT_FLEET_PROBE_CONCURRENCY) {
+        assert.equal(probe.maxInFlight(), DEFAULT_FLEET_PROBE_CONCURRENCY, "the cap is used, not undershot");
       }
       rows.forEach((row, i) => {
         assert.equal(row.contact.address, contacts[i]!.address, "rows stay in registry order");
@@ -122,7 +122,7 @@ describe("fleet refresh scaling", () => {
 
       // Upper bound: ceil(n / cap) waves of the slowest read, with generous
       // slack for timers and a busy runner.
-      const waves = Math.ceil(size / FLEET_POLL_CONCURRENCY);
+      const waves = Math.ceil(size / DEFAULT_FLEET_PROBE_CONCURRENCY);
       assert.ok(
         ms < waves * SLOW_MS * 4 + 250,
         `refreshing ${size} guards took ${ms.toFixed(1)}ms`,
@@ -134,7 +134,7 @@ describe("fleet refresh scaling", () => {
     const contacts = Array.from({ length: 12 }, (_, i) => contactAt(i + 1));
     for (const cap of [1, 3]) {
       const probe = probeReader();
-      await pollFleet(SERVER, contacts, probe.reader, cap);
+      await pollFleet(SERVER, contacts, probe.reader, { concurrency: cap });
       assert.equal(probe.maxInFlight(), cap);
     }
   });

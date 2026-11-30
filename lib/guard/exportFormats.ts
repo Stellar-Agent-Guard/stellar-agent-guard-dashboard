@@ -180,6 +180,16 @@ export const AUDIT_FIELDS_ARE_COMPLETE: [UnnamedAuditFields] extends [never]
   ? true
   : { error: "the audit field lists no longer match the audit records" } = true;
 
+/**
+ * Redact secret-shaped values (secret seeds, URL credentials, bearer tokens)
+ * anywhere inside a JSON-safe value, keeping its structure. The decoded event
+ * body can carry free text, and an audit log is a file that leaves the
+ * browser (issue #547).
+ */
+function redactJson(value: unknown): unknown {
+  return JSON.parse(redactDiagnostics(JSON.stringify(value ?? null))) as unknown;
+}
+
 export function toAuditRecord(event: TelemetryEvent): AuditEventRecord {
   const observedAt = nullableUtc(event.observedAt);
   const ledgerClosedAt = nullableUtc(event.ledgerClosedAt);

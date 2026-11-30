@@ -755,6 +755,12 @@ export function GuardProvider({
   const connect = useCallback(
     async (preferred?: WalletProviderId) => {
       const id = preferred ?? providerId ?? "freighter";
+      // Demo mode is read-only on every route, including a write route opened
+      // directly: no wallet means nothing can be signed or submitted.
+      if (demoRef.current) {
+        setWalletError(DEMO_READ_ONLY_TEXT);
+        return;
+      }
       const attempt = sessionGuardRef.current.begin();
       setConnecting(true);
       setWalletError(null);
