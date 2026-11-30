@@ -136,6 +136,12 @@ export function FleetTable() {
   // Bumped after a registry write so the table re-reads immediately instead of
   // waiting out the poll interval with rows it already knows are stale.
   const [refreshKey, setRefreshKey] = useState(0);
+  // The saved registry, as this tab knows it. GuardProvider updates `instances`
+  // when another tab adds or removes a guard (REGISTRY_CHANGED), so keying the
+  // read on it re-reads at once: an addition made elsewhere appears without
+  // waiting for the poll, and a removal made elsewhere is not resurrected by a
+  // stale row list (issue #545).
+  const registryKey = instances.map((instance) => instance.guard).join(",");
   // The operator's selection, as addresses. Kept as a list rather than a Set so
   // the order a row was ticked in survives, which is what the confirm shows.
   const [selected, setSelected] = useState<readonly string[]>([]);
@@ -244,7 +250,7 @@ export function FleetTable() {
       controller.abort();
       clearInterval(interval);
     };
-  }, [server, refreshKey]);
+  }, [server, refreshKey, registryKey]);
 
   const fleetSource = useMemo<RefreshSource>(
     () => ({
