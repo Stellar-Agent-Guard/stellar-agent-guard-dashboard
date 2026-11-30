@@ -532,6 +532,7 @@ label.field .hint {
   border-radius: 0 7px 7px 0;
   margin: 10px 0;
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
 .error .t {
@@ -1112,6 +1113,21 @@ code {
   .modal .row > button {
     min-height: 44px;
     flex: 1 1 10rem;
+  }
+
+  /* The confirm/cancel actions need the full width of a phone, not two
+     side-by-side targets that clip their labels. These rules follow the
+     viewport-fit rules above so the column layout and 100% width win. */
+  .modal .row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .modal .row button,
+  .modal button {
+    width: 100%;
+    min-height: 44px;
   }
 
   /* The chart and its data table scroll rather than clip at high zoom. */
