@@ -126,11 +126,12 @@ counts and settled spend.
 
 ## Telemetry time range
 
-The range presets are a radio group (`role="radio"` with `aria-checked`). Each
-preset is its own <kbd>Tab</kbd> stop and applies immediately on
-<kbd>Enter</kbd> or <kbd>Space</kbd>; arrow-key movement between presets is
-**not** implemented. **Custom** reveals native date-time fields for the start
-and end; an invalid range is reported as an alert.
+The range presets are a radio group (`role="radio"` with `aria-checked`). The
+group is a single <kbd>Tab</kbd> stop on the checked preset; the arrow keys move
+the selection between presets and apply it, as in a native radio group. **Custom** reveals
+native date-time fields for the start and end; an invalid range is reported as
+an alert, and <kbd>Escape</kbd> closes the custom panel and returns focus to the
+preset group.
 
 ## On-chain state panel
 

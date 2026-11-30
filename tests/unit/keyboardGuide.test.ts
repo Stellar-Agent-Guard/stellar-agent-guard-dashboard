@@ -11,7 +11,7 @@
  *   2. **Behaviour.** The bindings with real logic behind them — undo/redo and
  *      the command palette — are exercised, not just grepped.
  *   3. **Scope and discoverability.** Statements of *where* something works
- *      (palette on /configure only; preset radios without arrow keys) are
+ *      (palette on /configure only; preset radios with arrow keys) are
  *      pinned to the code, so changing the behaviour forces a docs update; and
  *      the in-app links to the guide resolve to a file that exists.
  */
@@ -328,16 +328,18 @@ describe("keyboard guide: scope statements stay true", () => {
     }
   });
 
-  test("the time-range presets are radios without arrow-key movement, as documented", () => {
+  test("the time-range presets are radios with arrow-key movement, as documented", () => {
     const picker = read("components/DateRangePicker.tsx");
     assert.match(picker, /role="radio"/);
     assert.match(picker, /aria-checked=/);
-    assert.match(guide, /arrow-key movement between presets is\s+\*\*not\*\* implemented/);
-    assert.doesNotMatch(
+    assert.match(guide, /the arrow keys move\s+the selection between presets/);
+    assert.match(
       picker,
-      /Arrow(Left|Right|Up|Down)/,
-      "arrow keys were added — update the guide's telemetry time range section",
+      /ArrowRight/,
+      "arrow keys were removed — update the guide's telemetry time range section",
     );
+    assert.match(picker, /ArrowLeft/);
+    assert.match(picker, /tabIndex=\{preset === id \? 0 : -1\}/);
   });
 
   test("the chart's non-visual alternative exists where the guide points", () => {
