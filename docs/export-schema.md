@@ -163,3 +163,112 @@ A refused simulation is transient and client-local; it never committed to the le
 - **Filename**: `guard-events-<guard[:8]>-<YYYY-MM-DD>-<rowCount>.<ext>` — UTC
   ISO date, deterministic for a given day and row count, so two exports of the
   same feed on the same day differ only when the row count differs.
+
+## Example: telemetry JSON export
+
+The `Export JSON` button writes one object with `schemaVersion`, `columns`,
+`guard` and `rows`. `tests/unit/exportFormats.test.ts` parses this example and
+compares it with `EVENT_EXPORT_COLUMNS`, so the documented shape cannot drift
+from what the console actually writes.
+
+```json
+{
+  "schemaVersion": 1,
+  "columns": [
+    "schema_version",
+    "guard",
+    "topic",
+    "kind",
+    "source",
+    "decision",
+    "reason",
+    "reason_label",
+    "ledger",
+    "ledger_closed_at",
+    "transaction_hash",
+    "observed_at"
+  ],
+  "guard": "CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7",
+  "rows": [
+    {
+      "schema_version": "1",
+      "guard": "CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7",
+      "topic": "event_auth_checked",
+      "kind": "auth_checked",
+      "source": "ledger",
+      "decision": "allowed",
+      "reason": "",
+      "reason_label": "",
+      "ledger": "4691628",
+      "ledger_closed_at": "2026-09-25T14:03:07Z",
+      "transaction_hash": "abababababababababababababababababababababababab",
+      "observed_at": "2026-09-25T14:03:08Z"
+    }
+  ]
+}
+```
+
+## Policy interchange schema (`PolicyExportV2`)
+
+Policy drafts are exported and imported as versioned JSON (`POLICY_SCHEMA_VERSION
+= 2`) so a draft can be shared between staging and production without re-typing.
+`importPolicyFromJson` in `lib/guard/policySchema.ts` is the runtime validator
+for the example below.
+
+| Field                     | Type                                                                                 | Meaning                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| `version`                 | `2`                                                                                  | Schema version; the console refuses other versions.                          |
+| `network`                 | `string`                                                                             | Public network name (`testnet`); a file for another network is refused.      |
+| `max_amount_per_tx`       | `string`                                                                             | Decimal-string cap per transaction; blank disables it.                       |
+| `window_cap`              | `string`                                                                             | Decimal-string cap for the rolling window.                                   |
+| `window_seconds`          | `string`                                                                             | Rolling-window length in seconds.                                            |
+| `dead_man_switch_seconds` | `string`                                                                             | Heartbeat grace period in seconds.                                           |
+| `allowed_protocols`       | `Array<{ contract: string, functions: string[] \| null }>`                           | Protocol allowlist; `null` functions allows every function on that contract. |
+| `denied_recipients`       | `string[]`                                                                           | Recipient allowlist entries.                                                 |
+| `per_asset_caps`          | `Array<{ asset_contract_address: string, max_cap_stroops: string, symbol: string }>` | Per-asset cap overrides, in stroops.                                         |
+| `assets`                  | `string[]`                                                                           | Allowed asset contract addresses.                                            |
+| `allow_any_recipient`     | `boolean`                                                                            | When `true`, the recipient allowlist is bypassed.                            |
+| `active_from`             | `string`                                                                             | Unix seconds after which the policy becomes active (`"0"` for immediately).  |
+| `active_until`            | `string`                                                                             | Unix seconds after which the policy expires (`"0"` for never).               |
+| `paused`                  | `boolean`                                                                            | When `true`, enforcement is paused.                                          |
+
+Integers that can exceed 2^53 are decimal **strings**, never JSON numbers, and
+addresses must be valid Stellar StrKey values (`G…` or `C…`). Import reports a
+field-level issue rather than silently dropping a bad entry.
+
+```json
+{
+  "version": 2,
+  "network": "testnet",
+  "max_amount_per_tx": "1000000000",
+  "window_cap": "5000000000",
+  "window_seconds": "86400",
+  "dead_man_switch_seconds": "3600",
+  "allowed_protocols": [
+    {
+      "contract": "CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7",
+      "functions": ["swap", "deposit"]
+    }
+  ],
+  "denied_recipients": ["GD5S5O2MZ6FSMFH6QILG37KSQNRVR3RPSWBTTV4JOUJ7J6TWLLL5LAVS"],
+  "per_asset_caps": [
+    {
+      "asset_contract_address": "CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7",
+      "max_cap_stroops": "500000000",
+      "symbol": "USDC"
+    }
+  ],
+  "assets": ["CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7"],
+  "allow_any_recipient": false,
+  "active_from": "0",
+  "active_until": "0",
+  "paused": false
+}
+```
+
+## State authority directive
+
+> **Chain state is authoritative.** Local draft exports, telemetry files and
+> policy JSON files are interchange artifacts or historical logs only. They must
+> never stand in for a live read of the chain: every displayed state and every
+> policy write reads directly from Soroban RPC (`status()` and `policy()`).
