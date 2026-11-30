@@ -30,6 +30,9 @@ async function ensureWalletConnected(page: Page): Promise<void> {
     await connected.waitFor({ state: "visible" });
   }
   await expect(connected).toBeVisible();
+  // The same address is rendered by other panels on /panic; scope the check to
+  // the wallet row so Playwright's strict mode sees exactly one element.
+  await expect(connected.locator("..").getByTitle(MOCK_ADMIN_ADDRESS)).toBeVisible();
 }
 
 async function assertNoHorizontalOverflow(page: Page): Promise<void> {
@@ -65,13 +68,17 @@ test.describe("Responsive viewports & critical states (#358)", () => {
 
         // Assert 56-char guard address is visible
         await expect(page.getByText(TEST_GUARD).first()).toBeVisible();
-        await expect(page.getByTitle(MOCK_ADMIN_ADDRESS)).toBeVisible();
+        const connectedPill = page.locator(".pill.ok").filter({ hasText: "connected" });
+        await expect(connectedPill.locator("..").getByTitle(MOCK_ADMIN_ADDRESS)).toBeVisible();
 
         await assertNoHorizontalOverflow(page);
 
         // Assert panic button is visible, named, and keyboard reachable
         const freezeBtn = page.getByRole("button", { name: "Freeze this account" });
         await expect(freezeBtn).toBeVisible();
+        // Wait for the fresh on-chain read to settle: a disabled button cannot
+        // take focus, and reachability of the live control is what this checks.
+        await expect(freezeBtn).toBeEnabled();
         await freezeBtn.focus();
         await expect(freezeBtn).toBeFocused();
 
@@ -138,6 +145,17 @@ test.describe("Responsive viewports & critical states (#358)", () => {
         await page.goto("/panic");
         await ensureWalletConnected(page);
 
+        // The mock chain answers instantly, so without a deliberate pause the
+        // pending notice is replaced by the result before the browser paints.
+        // Hold the broadcast long enough to assert the real in-flight state.
+        await page.route("https://soroban-testnet.stellar.org/**", async (route) => {
+          const method = (route.request().postDataJSON() as { method?: string } | null)?.method;
+          if (method === "sendTransaction") {
+            await new Promise((resolve) => setTimeout(resolve, 1_500));
+          }
+          await chain.handle(route);
+        });
+
         await page.getByRole("button", { name: "Freeze this account" }).click();
         const dialog = page.getByRole("dialog");
         await expect(dialog).toBeVisible();
@@ -163,8 +181,12 @@ test.describe("Responsive viewports & critical states (#358)", () => {
         await dialog.locator("#ack-freeze").check();
         await signBtn.click();
 
-        // Check pending/verifying state notice
-        await expect(page.getByText(/Waiting for the wallet…|Verifying on chain…/)).toBeVisible();
+        // Check the pending notice against the current PanicPanel phase copy.
+        await expect(
+          page.getByText(
+            /Signing in progress…|Transaction submitted, awaiting inclusion…|Verifying on chain…/,
+          ),
+        ).toBeVisible();
 
         await assertNoHorizontalOverflow(page);
       });
