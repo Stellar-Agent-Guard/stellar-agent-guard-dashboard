@@ -16,6 +16,7 @@
 import type { GuardEvent } from "stellar-agent-guard-sdk";
 import { canonicalUtc } from "./time.ts";
 import { neutralizeFormulaCell } from "./csv.ts";
+import { redactDiagnostics } from "./inputSanitizer.ts";
 
 export type VerdictFilter = "all" | "allowed" | "blocked";
 
@@ -123,7 +124,7 @@ function rowFields(event: GuardEvent): Record<TelemetryExportColumn, string> {
     ledger_closed_at: canonicalUtc(event.ledgerClosedAt),
     transaction_hash: event.transactionHash ?? "",
     contract_id: event.contractId ?? "",
-    data: dataJson(event.data),
+    data: redactDiagnostics(dataJson(event.data)),
     observed_at: canonicalUtc(event.observedAt),
   };
 }
