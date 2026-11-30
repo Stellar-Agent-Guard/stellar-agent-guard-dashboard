@@ -7,6 +7,14 @@ The primary console screen provides full visibility into the active guard accoun
 - **Dead-Man Switch Status**: Displays the heartbeat grace remaining, derived from the ledger clock.
 - **Panic Button**: Immediate access to the emergency freeze modal, which shows the [pre-signature authorization summary](authorization-summary.md) before it asks the wallet to sign.
 - **Telemetry Feed**: Live scrolling feed of recent `event_auth_checked` authorization events.
+
+## Page structure (all routes)
+
+Every route (`/`, `/configure`, `/deploy`, `/fleet`, `/panic`) shares one structure from the
+root layout: a skip link as the first focusable element, one banner holding the only `h1`,
+a navigation labelled "Primary", and one `main` landmark around the route. Routes start
+their headings at `h2` and never skip a level. `tests/e2e/routeLandmarks.spec.ts` asserts this
+in a browser for all five routes.
 - **Incident Actions**: The admin writes worth doing to this account in the state the chain reports,
   each with what it does and the confirmation the existing control asks for; anything not offered is
   listed with its reason rather than left out. Rows hand off to the control that performs the write —
