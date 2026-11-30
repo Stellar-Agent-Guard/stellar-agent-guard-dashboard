@@ -333,7 +333,11 @@ describe("keyboard guide: scope statements stay true", () => {
     assert.match(picker, /role="radio"/);
     assert.match(picker, /aria-checked=/);
     assert.match(guide, /the arrow keys move\s+the selection between presets/);
-    assert.match(picker, /ArrowRight/, "arrow keys were removed — update the guide's telemetry time range section");
+    assert.match(
+      picker,
+      /ArrowRight/,
+      "arrow keys were removed — update the guide's telemetry time range section",
+    );
     assert.match(picker, /ArrowLeft/);
     assert.match(picker, /tabIndex=\{preset === id \? 0 : -1\}/);
   });
