@@ -767,6 +767,7 @@ export function GuardProvider({
         // Superseded or disconnected while the provider was thinking: this
         // answer is stale, so it neither enables a session nor reports an error.
         if (!sessionGuardRef.current.isCurrent(attempt)) return;
+        setWalletNetwork(connection.network.passphrase);
         const mismatch = detectNetworkMismatch(connection.network.passphrase, NETWORK.passphrase, {
           targetNetwork: NETWORK.name,
           walletNetwork: connection.network.name,
