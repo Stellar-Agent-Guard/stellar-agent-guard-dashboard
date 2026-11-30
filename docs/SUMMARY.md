@@ -29,6 +29,8 @@
   - [Adding a Dashboard Read Panel](guides/adding-a-read-panel.md)
   - [Agent Integration](guides/agent-integration.md)
   - [Air-Gapped Multisig Signing](guides/air-gapped-multisig-signing.md)
+  - [Fleet Refresh at Scale](guides/fleet-refresh.md)
+  - [Large Allowlists](guides/large-allowlists.md)
   - [Evaluating Third-Party Endpoints](guides/evaluating-rpc-endpoints.md)
   - [Keyboard & Screen-Reader Guide](guides/keyboard-and-screen-reader.md)
   - [Registry Backups vs. On-Chain State](guides/registry-backups.md)
