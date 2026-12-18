@@ -30,6 +30,12 @@ The Fleet Overview provides multi-guard monitoring and management across all reg
   - **Invalid**: Malformed JSON or invalid contract addresses, reported with actionable error reasons.
 - **Zero-Write Cancellation**: Cancelling the preview leaves the browser's registry completely untouched.
 
+### 9. Partial Chain Failure Resilience & Row-Scoped Errors
+- **Row-scoped Isolation**: Chain read failures (such as RPC timeouts, network dropped connections, or missing contracts) on individual guards do not bring down the fleet table or affect peer rows.
+- **Error Indication & Retry**: When a single guard's snapshot read fails, only that specific row displays an `Unknown` status with an error indicator and an interactive `Retry` button that re-polls just that contract.
+- **Local Registry Preservation**: Partial chain errors never corrupt, alter, or wipe stored instances, operator tags, or custom display names.
+- **Network Switching**: Switching network environments retains all saved guard identities and local metadata even if contracts fail to resolve on the new network.
+
 ### 5. Read-Only Fleet Risk Summary (#475)
 - Aggregates verified live on-chain status across healthy, frozen, missing-policy, and DMS expired guards.
 - Guards that fail to respond or encounter RPC errors are explicitly listed as excluded from the healthy/risk metrics rather than treated as healthy.

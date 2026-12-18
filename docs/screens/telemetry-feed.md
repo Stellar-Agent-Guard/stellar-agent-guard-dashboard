@@ -32,6 +32,23 @@
   the one that decoded it.
 - Color-coded badges highlight blocked transactions and policy violations in real-time.
 
+## Visual Grouping
+
+The feed supports optional visual grouping without concealing individual decisions or mutating export data:
+
+- **Grouping Options**: Operators can group events by **Event Type** (`auth_checked`, `heartbeat`, `frozen`, `policy_set`), **Guard** (by contract attribution chip), or **Verdict** (`Allowed`, `Blocked`, `Lifecycle`).
+- **Individual Record Preservation**: Every event row remains fully rendered, accessible, and interactive within its group header.
+- **Export Semantics Preserved**: CSV, JSON, NDJSON, and Audit Log exports continue to include the complete flat, filtered list of events with exact schemas.
+- **Accessible Group Counts**: Group count announcements are broadcast via screen reader live regions whenever grouping changes.
+
+## Incident Alert Acknowledgement
+
+- **Operator Acknowledgement**: Security-critical alerts (blocks, emergency freezes, policy revocations) support local operator acknowledgement per alert identity.
+- **Evidence Retention**: Acknowledging an alert marks it reviewed in local storage without clearing or mutating underlying on-chain evidence in the feed.
+- **Accessible State**: Includes accessible action controls to acknowledge or reopen alerts for operator review.
+
+## Row Severity Tiers
+
 ## Alert Delivery Guarantees & Non-Guarantees
 
 Client-side alerts (audio chimes, browser desktop notifications, and outbound webhooks) are **best-effort operator conveniences**, never authoritative monitoring or on-chain enforcement. The Soroban contract's on-chain `status()` and committed ledger events remain the sole source of truth.

@@ -15,6 +15,8 @@
   - [Deploy Panel](screens/deploy-panel.md)
   - [Panic Button & Freeze](screens/panic-freeze.md)
   - [Telemetry Feed](screens/telemetry-feed.md)
+  - [Webhook Alerts](screens/webhook-settings.md)
+
   - [Pre-Signature Authorization Summary](screens/authorization-summary.md)
   - [Wallet Diagnostics](screens/wallet-diagnostics.md)
 - [Operator Runbooks](runbooks/)
