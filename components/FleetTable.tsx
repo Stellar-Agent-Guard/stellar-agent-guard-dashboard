@@ -8,11 +8,18 @@ import { refreshSources, type RefreshSource } from "../lib/guard/refreshStatus.t
 import {
   pollFleet,
   defaultSortDirection,
+  DEFAULT_FLEET_PROBE_CONCURRENCY,
+  computeFleetRiskSummary,
+  getAllFleetTags,
+  addGuardTag,
+  removeGuardTag,
+  setPreferredDisplayName,
   generateFleetPolicyReport,
   formatFleetPolicyReportMarkdown,
   type FleetRow,
   type DerivedStatus,
   type SortKey,
+  type FleetRiskSummary,
   type FleetPolicyReport,
 } from "../lib/guard/fleet.ts";
 import {
@@ -101,6 +108,25 @@ function skippedCopy(count: number): string {
   return `${count} selected ${noun} kept: a build-seeded guard is a constant of this build and cannot be deleted.`;
 }
 
+/**
+ * Where the documentation lives for this build's operator (issue #481).
+ *
+ * The app serves no `/docs` route, so a `DocsLink`-style helper cannot render a
+ * relative path. This is the same absolute blob URL
+ * `lib/guard/recoveryGuidance.ts` uses for its guidance links: it resolves on
+ * GitHub, where `docs/SUMMARY.md` lists the page, and the ↗ suffix says out loud
+ * that it leaves the console.
+ */
+const REGISTRY_BACKUPS_DOC_HREF =
+  "https://github.com/Stellar-Agent-Guard/stellar-agent-guard-dashboard/blob/main/docs/guides/registry-backups.md";
+
+/** Why a row could not be read, from either failure shape, or null when it read fine. */
+function readErrorOf(row: FleetRow): string | null {
+  if (row.error) return row.error;
+  if (row.snapshot && !row.snapshot.status.ok) return row.snapshot.status.error;
+  return null;
+}
+
 export function FleetTable() {
   const { wallet, server, instances, guard, removeInstances, restoreRegistry } = useGuard();
   const router = useRouter();
@@ -110,6 +136,12 @@ export function FleetTable() {
   // Bumped after a registry write so the table re-reads immediately instead of
   // waiting out the poll interval with rows it already knows are stale.
   const [refreshKey, setRefreshKey] = useState(0);
+  // The saved registry, as this tab knows it. GuardProvider updates `instances`
+  // when another tab adds or removes a guard (REGISTRY_CHANGED), so keying the
+  // read on it re-reads at once: an addition made elsewhere appears without
+  // waiting for the poll, and a removal made elsewhere is not resurrected by a
+  // stale row list (issue #545).
+  const registryKey = instances.map((instance) => instance.guard).join(",");
   // The operator's selection, as addresses. Kept as a list rather than a Set so
   // the order a row was ticked in survives, which is what the confirm shows.
   const [selected, setSelected] = useState<readonly string[]>([]);
@@ -154,7 +186,10 @@ export function FleetTable() {
 
   useEffect(() => {
     let mounted = true;
+    const controller = new AbortController();
+
     const fetchFleet = async () => {
+      setLoading(true);
       const instances = loadInstances();
       const contacts = instances.map((i) => ({
         address: i.guard,
@@ -163,8 +198,11 @@ export function FleetTable() {
       }));
       setFleetRead((current) => ({ ...current, polling: true }));
       try {
-        const result = await pollFleet(server, contacts);
-        if (!mounted) return;
+        const result = await pollFleet(server, contacts, {
+          concurrency: DEFAULT_FLEET_PROBE_CONCURRENCY,
+          signal: controller.signal,
+        });
+        if (!mounted || controller.signal.aborted) return;
         setRows(result);
         setLoading(false);
         const answered = result.filter((row) => row.snapshot !== null).length;
@@ -193,7 +231,7 @@ export function FleetTable() {
               },
         );
       } catch (error) {
-        if (!mounted) return;
+        if (!mounted || controller.signal.aborted) return;
         const failedAt = new Date().toISOString();
         setFleetRead((current) => ({
           polling: false,
@@ -209,9 +247,10 @@ export function FleetTable() {
     const interval = setInterval(fetchFleet, FLEET_INTERVAL_MS);
     return () => {
       mounted = false;
+      controller.abort();
       clearInterval(interval);
     };
-  }, [server, refreshKey]);
+  }, [server, refreshKey, registryKey]);
 
   const fleetSource = useMemo<RefreshSource>(
     () => ({
@@ -378,16 +417,31 @@ export function FleetTable() {
 
   const renderError = (error?: string | null) => {
     if (!error) return null;
-    return <span className="pill danger tiny">Read error: {error}</span>;
+    return (
+      <div className="tiny fleet-read-error" data-testid="fleet-read-error">
+        Read failed: {error}
+      </div>
+    );
   };
 
   return (
     <div className="panel">
-      <div className="row" style={{ justifyContent: "space-between" }}>
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
         <h2 style={{ margin: 0 }}>Fleet Overview</h2>
-        <span className="tiny muted">
-          {rows.length} guard{rows.length !== 1 ? "s" : ""} in registry
-        </span>
+        <div className="row" style={{ gap: 8, alignItems: "center" }}>
+          <button
+            className="secondary"
+            data-testid="fleet-refresh-button"
+            style={{ fontSize: "12px", padding: "4px 8px" }}
+            onClick={() => setRefreshKey((k) => k + 1)}
+            disabled={loading}
+          >
+            {loading ? "Refreshing…" : "Refresh fleet"}
+          </button>
+          <span className="tiny muted">
+            {rows.length} guard{rows.length !== 1 ? "s" : ""} in registry
+          </span>
+        </div>
       </div>
 
       <div className="split" style={{ marginTop: 12 }}>
@@ -541,6 +595,16 @@ export function FleetTable() {
           <span className="tiny">
             Nothing on chain was touched — this only cleared this browser&apos;s list.
           </span>
+          <a
+            className="tiny"
+            href={REGISTRY_BACKUPS_DOC_HREF}
+            target="_blank"
+            rel="noreferrer"
+            title={REGISTRY_BACKUPS_DOC_HREF}
+            data-testid="registry-backup-docs-link"
+          >
+            Registry backups — what is saved and what is not ↗
+          </a>
           <div className="row" style={{ marginTop: 6 }}>
             <button
               type="button"
@@ -595,6 +659,18 @@ export function FleetTable() {
                     return (
                       <th key="status" scope="col">
                         Status
+                      </th>
+                    );
+                  case "policyAge":
+                    return (
+                      <th key="policyAge" scope="col">
+                        Policy Age
+                      </th>
+                    );
+                  case "tags":
+                    return (
+                      <th key="tags" scope="col">
+                        Tags
                       </th>
                     );
                   case "spend":
@@ -707,17 +783,48 @@ export function FleetTable() {
                               type="checkbox"
                               checked={selected.includes(row.contact.address)}
                               onChange={() => toggleSelected(row.contact.address)}
-                              aria-label={`Select ${row.contact.label}`}
+                              aria-label={`Select ${row.displayName || row.contact.label}`}
                             />
                           </td>
                         );
                       case "guard":
                         return (
                           <td key="guard" data-label="Guard">
-                            <div>
-                              <strong>{row.contact.label}</strong>
+                            <div className="row" style={{ alignItems: "center", gap: 6 }}>
+                              <strong data-testid={`display-name-${row.contact.address}`}>
+                                {row.displayName || row.contact.label}
+                              </strong>
+                              <button
+                                type="button"
+                                className="secondary"
+                                data-testid={`edit-display-name-${row.contact.address}`}
+                                style={{ padding: "1px 5px", fontSize: "0.7em" }}
+                                title="Edit local display name"
+                                onClick={() => {
+                                  const currentName = row.displayName || row.contact.label;
+                                  const nextName = prompt(
+                                    "Enter preferred display name (browser-local):",
+                                    currentName,
+                                  );
+                                  if (nextName !== null) {
+                                    setPreferredDisplayName(
+                                      NETWORK.name,
+                                      row.contact.address,
+                                      nextName,
+                                    );
+                                    setRefreshKey((k) => k + 1);
+                                  }
+                                }}
+                              >
+                                edit
+                              </button>
                             </div>
-                            <div className="mono tiny">{starLink(row.contact.address)}</div>
+                            <div
+                              className="mono tiny"
+                              data-testid={`full-address-${row.contact.address}`}
+                            >
+                              {starLink(row.contact.address)}
+                            </div>
                           </td>
                         );
                       case "network":
@@ -729,7 +836,83 @@ export function FleetTable() {
                       case "status":
                         return (
                           <td key="status" data-label="Status">
-                            {renderStatus(row.derivedStatus)}
+                            <div>
+                              {renderStatus(row.derivedStatus)}
+                              {/* The reason a guard is Unknown is printed, not tucked into a
+                                  tooltip: a phone has no hover, and "Unknown" alone reads as
+                                  a verdict rather than a failed read. */}
+                              {renderError(readErrorOf(row))}
+                            </div>
+                          </td>
+                        );
+                      case "policyAge":
+                        return (
+                          <td
+                            key="policyAge"
+                            className="tiny"
+                            data-label="Policy Age"
+                            data-testid={`policy-age-${row.contact.address}`}
+                          >
+                            {row.policyAge?.display ?? "unavailable"}
+                          </td>
+                        );
+                      case "tags":
+                        return (
+                          <td key="tags" data-label="Tags">
+                            <div
+                              className="row"
+                              style={{ gap: 4, flexWrap: "wrap", alignItems: "center" }}
+                            >
+                              {row.tags && row.tags.length > 0 ? (
+                                row.tags.map((tag) => (
+                                  <span
+                                    key={tag}
+                                    className="pill tiny"
+                                    data-testid={`tag-pill-${tag}`}
+                                    style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
+                                  >
+                                    {tag}
+                                    <button
+                                      type="button"
+                                      aria-label={`Remove tag ${tag}`}
+                                      data-testid={`remove-tag-${tag}`}
+                                      style={{
+                                        background: "none",
+                                        border: "none",
+                                        cursor: "pointer",
+                                        padding: 0,
+                                        fontSize: "10px",
+                                        lineHeight: 1,
+                                      }}
+                                      onClick={() => {
+                                        removeGuardTag(NETWORK.name, row.contact.address, tag);
+                                        setRefreshKey((k) => k + 1);
+                                      }}
+                                    >
+                                      ×
+                                    </button>
+                                  </span>
+                                ))
+                              ) : (
+                                <span className="tiny muted">—</span>
+                              )}
+                              <button
+                                type="button"
+                                className="secondary"
+                                data-testid={`add-tag-btn-${row.contact.address}`}
+                                style={{ padding: "1px 5px", fontSize: "0.7em" }}
+                                title="Add browser-local tag"
+                                onClick={() => {
+                                  const tag = prompt("Enter tag name (browser-local):");
+                                  if (tag && tag.trim()) {
+                                    addGuardTag(NETWORK.name, row.contact.address, tag.trim());
+                                    setRefreshKey((k) => k + 1);
+                                  }
+                                }}
+                              >
+                                + tag
+                              </button>
+                            </div>
                           </td>
                         );
                       case "spend":
@@ -764,11 +947,6 @@ export function FleetTable() {
                                 >
                                   Retry
                                 </button>
-                              )}
-                              {row.error && (
-                                <span className="tiny muted" title={row.error}>
-                                  ⚠
-                                </span>
                               )}
                             </div>
                           </td>
@@ -1498,6 +1676,148 @@ export function RegistryMergeModal({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Read-only fleet risk summary card (issue #475).
+ * Aggregates only successful live reads; lists failed/excluded guards explicitly.
+ */
+export function FleetRiskSummaryCard({
+  rows,
+  onSelectGuard,
+}: {
+  rows: FleetRow[];
+  onSelectGuard: (address: string) => void;
+}) {
+  const summary = useMemo(() => computeFleetRiskSummary(rows), [rows]);
+
+  return (
+    <div
+      className="notice info"
+      role="region"
+      aria-label="Fleet Risk Summary"
+      data-testid="fleet-risk-summary"
+      style={{ marginBottom: 14 }}
+    >
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+        <strong>Live Fleet Risk Summary (Read-Only)</strong>
+        <span className="tiny muted">
+          Aggregated from {summary.successfulReads} successful read
+          {summary.successfulReads !== 1 ? "s" : ""}
+        </span>
+      </div>
+
+      <div
+        className="row"
+        style={{ gap: 12, marginTop: 8, flexWrap: "wrap", alignItems: "center" }}
+      >
+        <div
+          data-testid="risk-card-frozen"
+          className="row"
+          style={{ gap: 6, alignItems: "center" }}
+        >
+          <span className="pill danger tiny">{summary.frozen.length} Frozen</span>
+          {summary.frozen.map((item) => (
+            <button
+              key={item.address}
+              type="button"
+              className="secondary"
+              style={{ padding: "2px 6px", fontSize: "0.75em" }}
+              onClick={() => onSelectGuard(item.address)}
+              title={`Inspect frozen guard ${item.label}`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <div
+          data-testid="risk-card-expired"
+          className="row"
+          style={{ gap: 6, alignItems: "center" }}
+        >
+          <span className="pill warn tiny">{summary.expiredDms.length} DMS Expired</span>
+          {summary.expiredDms.map((item) => (
+            <button
+              key={item.address}
+              type="button"
+              className="secondary"
+              style={{ padding: "2px 6px", fontSize: "0.75em" }}
+              onClick={() => onSelectGuard(item.address)}
+              title={`Inspect expired DMS guard ${item.label}`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <div
+          data-testid="risk-card-missing-policy"
+          className="row"
+          style={{ gap: 6, alignItems: "center" }}
+        >
+          <span className="pill warn tiny">{summary.missingPolicy.length} Missing Policy</span>
+          {summary.missingPolicy.map((item) => (
+            <button
+              key={item.address}
+              type="button"
+              className="secondary"
+              style={{ padding: "2px 6px", fontSize: "0.75em" }}
+              onClick={() => onSelectGuard(item.address)}
+              title={`Inspect missing-policy guard ${item.label}`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <div
+          data-testid="risk-card-healthy"
+          className="row"
+          style={{ gap: 6, alignItems: "center" }}
+        >
+          <span className="pill ok tiny">{summary.activeHealthy.length} Healthy</span>
+        </div>
+      </div>
+
+      {summary.failedOrExcluded.length > 0 && (
+        <div
+          data-testid="excluded-guards-list"
+          style={{
+            marginTop: 8,
+            paddingTop: 6,
+            borderTop: "1px solid rgba(0,0,0,0.08)",
+          }}
+        >
+          <span className="tiny warn">
+            Excluded from live summary ({summary.failedOrExcluded.length} read failed / offline):
+          </span>
+          <ul className="tiny muted" style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+            {summary.failedOrExcluded.map((entry) => (
+              <li key={entry.address}>
+                <button
+                  type="button"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    color: "inherit",
+                    textDecoration: "underline",
+                    cursor: "pointer",
+                    fontSize: "inherit",
+                  }}
+                  onClick={() => onSelectGuard(entry.address)}
+                >
+                  {entry.label} ({entry.address.slice(0, 8)}…)
+                </button>
+                {entry.error ? ` — ${entry.error}` : " — read unconfirmed"}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

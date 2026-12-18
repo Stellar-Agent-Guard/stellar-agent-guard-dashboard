@@ -10,6 +10,7 @@ derived from [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.
 
 ### Features
 
+- **a11y**: expose transaction progress as a concise status region — each stage spoken once, every line names the operation and the final outcome, envelope contents never announced (Closes #539)
 - **policy**: include network identity and preview imports before applying a draft (Closes #298)
 
 - **guard**: add rotateAgentKey operation function (`552f76b`)
@@ -43,6 +44,7 @@ derived from [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.
 
 ### Documentation
 
+- **contributing**: document the test fixture update workflow — provenance, redaction, SDK vocabulary updates and focused commands, enforced by `tests/unit/fixtureProvenance.test.ts` (Closes #557)
 - remove Phase 2 gate section from spec (`5450239`)
 - correct Phase 2 publish status (`68f9f0f`)
 - **site**: point the contributing page at the dashboard's own guide (`8981f8b`)
