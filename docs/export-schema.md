@@ -28,7 +28,8 @@ version of this export.
 | 9   | `ledger`           | Ledger sequence the event was committed in.                                         | Diagnostic events — a blocked transaction never reaches the ledger. |
 | 10  | `ledger_closed_at` | ISO-8601 close time of that ledger.                                                 | Diagnostic events.                                                  |
 | 11  | `transaction_hash` | Hash of the committed transaction.                                                  | Diagnostic events.                                                  |
-| 12  | `observed_at`      | ISO-8601 time this console first saw the event, committed or diagnostic.            | An event the feed carried before this field existed.                |
+| 12  | `provenance`       | Data source provenance: `live-chain` or `demo-fixtures`.                            | Never.                                                              |
+| 13  | `observed_at`      | ISO-8601 time this console first saw the event, committed or diagnostic.            | An event the feed carried before this field existed.                |
 
 ### Practical ceiling
 
