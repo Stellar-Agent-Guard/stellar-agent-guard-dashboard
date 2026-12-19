@@ -26,6 +26,7 @@ import {
   type ChartWindow,
 } from "../lib/guard/telemetryAggregator.ts";
 import { useGuard, useGuardEvents } from "./GuardProvider.tsx";
+import { EmptyState } from "./bits.tsx";
 
 const WIDTH = 720;
 const HEIGHT = 200;
@@ -181,10 +182,11 @@ export function TelemetryChart() {
       )}
 
       {!hasData && (
-        <p className="tiny muted" data-testid="tchart-empty" style={{ margin: "6px 0 0" }}>
-          No guard decisions or settled spends in this window yet. Every interval is still listed in
-          the data table, as zero.
-        </p>
+        <EmptyState
+          testId="tchart-empty"
+          title="No guard decisions or settled spends in this window yet."
+          hint="Every interval is still listed in the data table, as zero."
+        />
       )}
 
       <div className="tchart-frame">

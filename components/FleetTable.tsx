@@ -49,7 +49,7 @@ import {
   type FleetColumnConfig,
   type FleetColumnId,
 } from "../lib/guard/fleetTableState.ts";
-import { Skeleton, starLink } from "./bits.tsx";
+import { EmptyState, Skeleton, starLink } from "./bits.tsx";
 import { useRouter } from "next/navigation";
 import { freighterSigner } from "../lib/guard/wallet.ts";
 import {
@@ -701,61 +701,69 @@ export function FleetTable() {
               ))}
             {tableState.kind === "registry-empty" && (
               <tr>
-                <td
-                  colSpan={visibleColumns.length}
-                  className="fleet-empty"
-                  style={{ textAlign: "center", padding: "28px 20px" }}
-                >
-                  <strong>{empty!.title}</strong>
-                  <span className="tiny muted">{empty!.hint}</span>
-                  <p className="tiny muted" style={{ maxWidth: 520, margin: "8px auto 0 auto" }}>
-                    Fleet membership is browser-local: guards only appear here if registered in this
-                    browser&apos;s registry. If you deployed a guard via CLI or another machine,
-                    register its address below to monitor it. Registration saves this address
-                    locally; it does NOT deploy, verify, or create a contract on-chain.
-                  </p>
-                  <div className="row" style={{ marginTop: 12, justifyContent: "center", gap: 12 }}>
-                    <button className="secondary" onClick={() => setShowRegisterModal(true)}>
-                      Register Guard
-                    </button>
-                    <Link href="/configure">Open the Configure page</Link>
-                  </div>
+                <td colSpan={visibleColumns.length}>
+                  <EmptyState
+                    className="fleet-empty"
+                    title={empty!.title}
+                    hint={empty!.hint}
+                    details={
+                      <p
+                        className="tiny muted"
+                        style={{ maxWidth: 520, margin: "8px auto 0 auto" }}
+                      >
+                        Fleet membership is browser-local: guards only appear here if registered in
+                        this browser&apos;s registry. If you deployed a guard via CLI or another
+                        machine, register its address below to monitor it. Registration saves this
+                        address locally; it does NOT deploy, verify, or create a contract on-chain.
+                      </p>
+                    }
+                    action={
+                      <>
+                        <button className="secondary" onClick={() => setShowRegisterModal(true)}>
+                          Register Guard
+                        </button>
+                        <Link href="/configure">Open the Configure page</Link>
+                      </>
+                    }
+                  />
                 </td>
               </tr>
             )}
             {tableState.kind === "filter-empty" && (
               <tr>
-                <td
-                  colSpan={visibleColumns.length}
-                  className="fleet-empty"
-                  style={{ textAlign: "center", padding: "28px 20px" }}
-                >
-                  <strong>{empty!.title}</strong>
-                  <span className="tiny muted">{empty!.hint}</span>
-                  <div style={{ marginTop: 10 }}>
-                    <button className="secondary" onClick={clearFilters}>
-                      Clear search and filters
-                    </button>
-                  </div>
-                  <div
-                    className="notice info"
-                    style={{ maxWidth: 520, margin: "16px auto 0 auto", textAlign: "left" }}
-                  >
-                    <strong>Cannot find a deployed guard?</strong>
-                    <p className="tiny muted" style={{ margin: "4px 0" }}>
-                      Fleet membership is browser-local: guards only appear here if registered in
-                      this browser&apos;s registry. If you deployed a guard via CLI or another
-                      machine, register its address below to monitor it. Registration saves this
-                      address locally; it does NOT deploy, verify, or create a contract on-chain.
-                    </p>
-                    <button
-                      className="secondary"
-                      style={{ padding: "4px 8px", fontSize: "0.8em", marginTop: 4 }}
-                      onClick={() => setShowRegisterModal(true)}
-                    >
-                      Register Guard
-                    </button>
-                  </div>
+                <td colSpan={visibleColumns.length}>
+                  <EmptyState
+                    className="fleet-empty"
+                    title={empty!.title}
+                    hint={empty!.hint}
+                    details={
+                      <div
+                        className="notice info"
+                        style={{ maxWidth: 520, margin: "16px auto 0 auto", textAlign: "left" }}
+                      >
+                        <strong>Cannot find a deployed guard?</strong>
+                        <p className="tiny muted" style={{ margin: "4px 0" }}>
+                          Fleet membership is browser-local: guards only appear here if registered
+                          in this browser&apos;s registry. If you deployed a guard via CLI or
+                          another machine, register its address below to monitor it. Registration
+                          saves this address locally; it does NOT deploy, verify, or create a
+                          contract on-chain.
+                        </p>
+                        <button
+                          className="secondary"
+                          style={{ padding: "4px 8px", fontSize: "0.8em", marginTop: 4 }}
+                          onClick={() => setShowRegisterModal(true)}
+                        >
+                          Register Guard
+                        </button>
+                      </div>
+                    }
+                    action={
+                      <button className="secondary" onClick={clearFilters}>
+                        Clear search and filters
+                      </button>
+                    }
+                  />
                 </td>
               </tr>
             )}

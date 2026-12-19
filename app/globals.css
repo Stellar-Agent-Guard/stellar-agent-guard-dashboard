@@ -613,17 +613,31 @@ label.field .hint {
 }
 
 /* Empty-state primitive, shared by every data surface (fleet table, telemetry
- * feed, tx history): a centered title + recovery hint, with the surface adding
- * its own recovery control below. Append here; do not fork per-component. */
-.fleet-empty strong,
-.empty-state strong {
+ * feed, tx history, chart): a centered title + recovery hint, with the surface
+ * adding its own recovery control below. Append here; do not fork per-component. */
+.empty-state {
+  margin: 14px 0;
+  padding: 28px 20px;
+  text-align: center;
+}
+
+.empty-state strong,
+.fleet-empty strong {
   display: block;
   margin-bottom: 3px;
 }
 
-.fleet-empty span,
-.empty-state span {
+.empty-state span,
+.fleet-empty span {
   display: block;
+}
+
+.empty-state-action {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 12px;
 }
 
 .demo-badge {

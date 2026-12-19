@@ -215,6 +215,41 @@ export function Skeleton({ lines = 1, className = "" }: { lines?: number; classN
 }
 
 /**
+ * The empty-state primitive shared by every data surface (fleet table, telemetry
+ * feed, transaction history, chart).
+ *
+ * An empty state says what was looked for, why nothing is shown, and what the
+ * operator can do next. It never substitutes for a failed read: a read that did
+ * not succeed renders its error, not this component. Pass `action` for a
+ * recovery control (clear filters, register a guard) and `details` for a longer
+ * explanation or a documentation link.
+ */
+export function EmptyState({
+  title,
+  hint,
+  details,
+  action,
+  className = "",
+  testId,
+}: {
+  title: ReactNode;
+  hint: ReactNode;
+  details?: ReactNode;
+  action?: ReactNode;
+  className?: string;
+  testId?: string;
+}) {
+  return (
+    <div className={`empty-state${className ? ` ${className}` : ""}`} data-testid={testId}>
+      <strong>{title}</strong>
+      <span className="tiny muted">{hint}</span>
+      {details}
+      {action !== undefined && <div className="empty-state-action">{action}</div>}
+    </div>
+  );
+}
+
+/**
  * Render a read through all three of its states: pending → skeleton, failed →
  * the error, resolved → the value.
  *

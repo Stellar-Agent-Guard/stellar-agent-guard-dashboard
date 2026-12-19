@@ -19,7 +19,7 @@ import {
 import { useGuard, useGuardEvents } from "./GuardProvider.tsx";
 import { TelemetryAlerts } from "./TelemetryAlerts.tsx";
 import { TelemetryChart } from "./TelemetryChart.tsx";
-import { ErrorBlock, Skeleton, TimeAgo, short, starLink, TxHashCell } from "./bits.tsx";
+import { EmptyState, ErrorBlock, Skeleton, TimeAgo, short, starLink, TxHashCell } from "./bits.tsx";
 import { DateRangePicker } from "./DateRangePicker.tsx";
 import { EventRowMenu } from "./EventRowMenu.tsx";
 import type { RangePreset, TimeRange } from "../lib/guard/ledgerTime.ts";
@@ -1234,30 +1234,41 @@ export function TelemetryFeed() {
             </table>
           </div>
         ) : (
-          <p className="tiny muted">
-            {feed.watching
-              ? feed.guards.length > 1
-                ? "No events from these guards yet. Lifecycle events (policy set, frozen, heartbeat) and allowed decisions appear here as they settle."
-                : "No events from this guard yet. Lifecycle events (policy set, frozen, heartbeat) and allowed decisions appear here as they settle."
-              : feed.guards.length > 1
-                ? "Start watching to tail these guards' events."
-                : "Start watching to tail this guard's events."}
-            {feed.watching && (
-              <>
-                {" "}
-                <AvailabilityDocLink label="Why nothing appears here" />
-              </>
-            )}
-          </p>
+          <EmptyState
+            testId="telemetry-empty"
+            title={
+              feed.watching
+                ? feed.guards.length > 1
+                  ? "No events from these guards yet"
+                  : "No events from this guard yet"
+                : feed.guards.length > 1
+                  ? "Start watching to tail these guards' events."
+                  : "Start watching to tail this guard's events."
+            }
+            hint={
+              feed.watching
+                ? "Lifecycle events (policy set, frozen, heartbeat) and allowed decisions appear here as they settle."
+                : "The feed shows nothing until a poll is running."
+            }
+            details={
+              feed.watching ? <AvailabilityDocLink label="Why nothing appears here" /> : undefined
+            }
+          />
         )
       ) : rows.length === 0 ? (
-        <p className="tiny muted">
-          No events match the current filter. The feed still holds {guardVisible.length} event(s);
-          widen the verdict, topic, contract
-          {selectedGuards.size > 0 ? ", guard" : ""}
-          {bookmarkedOnly ? " or bookmark" : ""} filter to see them.{" "}
-          <AvailabilityDocLink label="What the feed held before the filter was applied" />
-        </p>
+        <EmptyState
+          testId="telemetry-filter-empty"
+          title="No events match the current filter."
+          hint={
+            <>
+              The feed still holds {guardVisible.length} event(s); widen the verdict, topic,
+              contract
+              {selectedGuards.size > 0 ? ", guard" : ""}
+              {bookmarkedOnly ? " or bookmark" : ""} filter to see them.{" "}
+            </>
+          }
+          details={<AvailabilityDocLink label="What the feed held before the filter was applied" />}
+        />
       ) : (
         <div className="scrolly table-stack" ref={scrollerRef}>
           <table
