@@ -851,6 +851,20 @@ export function GuardProvider({
     memoryWiper.wipe();
   }, [tabSync]);
 
+  // Sessions expire even if no write is attempted (issue #783). The guard
+  // refuses expired tokens itself; this timer drops the visible session at the
+  // same deadline so write controls do not stay enabled past it.
+  useEffect(() => {
+    if (!wallet) return;
+    const deadline = sessionGuardRef.current.expiresAt();
+    if (deadline === null) return;
+    const delay = Math.max(0, Math.min(deadline - Date.now(), 2_147_483_647));
+    const timer = setTimeout(() => {
+      if (sessionGuardRef.current.isExpired()) disconnect();
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [wallet, disconnect]);
+
   const notifyTabs = useCallback(
     (type: TabSyncEventType, options?: { guard?: string; payload?: Record<string, unknown> }) => {
       tabSync.broadcast(type, {
