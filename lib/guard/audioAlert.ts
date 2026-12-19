@@ -141,20 +141,23 @@ export interface AlertTone {
 }
 
 /** The oscillator schedule for one chime, in milliseconds. */
+const ALERT_TONE_PLAN: readonly AlertTone[] = Array.from({ length: BEEP_COUNT }, (_, index) => ({
+  frequencyHz: BEEP_FREQUENCIES_HZ[index % BEEP_FREQUENCIES_HZ.length]!,
+  startMs: index * (BEEP_DURATION_MS + BEEP_GAP_MS),
+  durationMs: BEEP_DURATION_MS,
+}));
+
+/**
+ * The oscillator schedule, computed once at module load (#772).
+ * The returned rows are fresh copies so a caller cannot mutate the shared plan;
+ * `play()` and `alertPlanDurationMs()` read the shared constant directly.
+ */
 export function alertTonePlan(): AlertTone[] {
-  const tones: AlertTone[] = [];
-  for (let index = 0; index < BEEP_COUNT; index += 1) {
-    tones.push({
-      frequencyHz: BEEP_FREQUENCIES_HZ[index % BEEP_FREQUENCIES_HZ.length]!,
-      startMs: index * (BEEP_DURATION_MS + BEEP_GAP_MS),
-      durationMs: BEEP_DURATION_MS,
-    });
-  }
-  return tones;
+  return ALERT_TONE_PLAN.map((tone) => ({ ...tone }));
 }
 
 /** Wall-clock length of the chime, including the gap between beeps. */
-export function alertPlanDurationMs(plan: readonly AlertTone[] = alertTonePlan()): number {
+export function alertPlanDurationMs(plan: readonly AlertTone[] = ALERT_TONE_PLAN): number {
   const last = plan[plan.length - 1];
   if (!last) return 0;
   return last.startMs + last.durationMs;
@@ -209,8 +212,35 @@ export function isSecurityCritical(event: GuardEvent | null | undefined): boolea
  * field-by-field so that a record from before this feature — one with no
  * `classes` key at all — means every class, not none.
  */
+const alertSettingsCache = new WeakMap<AlertSettings, AlertSettings>();
+let alertCacheStats = { settingsHits: 0, eventKeyHits: 0 };
+let alertEventKeyCache = new WeakMap<GuardEvent, string>();
+
+/** Reset alert derived-value caches and counters. For tests. */
+export function resetAudioAlertCachesForTest(): void {
+  alertEventKeyCache = new WeakMap();
+  alertCacheStats = { settingsHits: 0, eventKeyHits: 0 };
+}
+
+/** Derived-value cache counters. For tests and diagnostics. */
+export function audioAlertCacheStatsForTest(): { settingsHits: number; eventKeyHits: number } {
+  return { ...alertCacheStats };
+}
+
+/** Normalize settings once per immutable settings object (#772). */
+function normalizedSettings(settings: AlertSettings): AlertSettings {
+  const cached = alertSettingsCache.get(settings);
+  if (cached) {
+    alertCacheStats.settingsHits += 1;
+    return cached;
+  }
+  const normalized = normalizeAlertSettings(settings);
+  alertSettingsCache.set(settings, normalized);
+  return normalized;
+}
+
 export function alertClassEnabled(settings: AlertSettings, reason: SecurityAlertReason): boolean {
-  return normalizeAlertSettings(settings).classes.includes(reason);
+  return normalizedSettings(settings).classes.includes(reason);
 }
 
 /**
@@ -222,7 +252,7 @@ export function alertClassEnabled(settings: AlertSettings, reason: SecurityAlert
  * an object with no `classes` key is a full selection.
  */
 export function alertsArmed(settings: AlertSettings): boolean {
-  const armed = normalizeAlertSettings(settings);
+  const armed = normalizedSettings(settings);
   return (armed.audio || armed.desktop) && armed.classes.length > 0;
 }
 
@@ -257,6 +287,11 @@ const ALERT_KEY_DATA_LIMIT = 120;
  * keeps it bounded either way.
  */
 export function alertEventKey(event: GuardEvent): string {
+  const cached = alertEventKeyCache.get(event);
+  if (cached !== undefined) {
+    alertCacheStats.eventKeyHits += 1;
+    return cached;
+  }
   const identity =
     typeof event.id === "string" && event.id !== ""
       ? `id:${event.id}`
@@ -270,7 +305,9 @@ export function alertEventKey(event: GuardEvent): string {
   const decision = event.decision
     ? `${event.decision.result}/${event.decision.reason ?? "-"}`
     : "-";
-  return `${identity}|${decision}|${summarizeAlertData(event.data)}`;
+  const key = `${identity}|${decision}|${summarizeAlertData(event.data)}`;
+  alertEventKeyCache.set(event, key);
+  return key;
 }
 
 /**
@@ -854,7 +891,7 @@ export class AudioAlerter {
 
   /** Schedule one chime. Silently refuses until `unlock()` has run. */
   play(): AudioPlayReport {
-    const plan = alertTonePlan();
+    const plan = ALERT_TONE_PLAN;
     const durationMs = alertPlanDurationMs(plan);
     if (this.status === "unsupported") {
       return { played: false, reason: "unsupported", beeps: 0, durationMs };
