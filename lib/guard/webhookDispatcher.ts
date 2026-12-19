@@ -253,6 +253,14 @@ export function validateWebhookUrl(url: string): string | null {
     if (secretParams.length > 0) {
       return `Remove secret-bearing query parameter(s) (${secretParams.join(", ")}) from the webhook URL; secrets in query strings must not be stored.`;
     }
+    // SSRF hardening (#780): refuse hosts that resolve to this machine, a
+    // private network or a cloud metadata endpoint. The dispatcher runs in the
+    // operator's browser, but a stored config can still be pointed at internal
+    // services or 169.254.169.254 and tricked into sending from inside a
+    // network the page could not otherwise reach.
+    if (isBlockedWebhookHost(parsed.hostname)) {
+      return BLOCKED_WEBHOOK_HOST_MESSAGE;
+    }
     return null;
   }
   if (parsed.protocol === "http:" && isLoopbackHost(parsed.hostname)) {
@@ -275,6 +283,9 @@ function authorityHasCredentials(raw: string): boolean {
   return authority.includes("@");
 }
 
+const BLOCKED_WEBHOOK_HOST_MESSAGE =
+  "Use a public webhook host. Loopback, private-network, link-local and cloud-metadata addresses are not allowed.";
+
 function isLoopbackHost(hostname: string): boolean {
   return (
     hostname === "localhost" ||
@@ -282,6 +293,86 @@ function isLoopbackHost(hostname: string): boolean {
     hostname === "[::1]" ||
     hostname === "::1"
   );
+}
+
+/** Parse a canonical dotted-quad IPv4 hostname, or null when it is not one. */
+function parseIpv4(hostname: string): [number, number, number, number] | null {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  if (!match) return null;
+  const octets = match.slice(1).map(Number);
+  if (octets.some((part) => part > 255)) return null;
+  return octets as [number, number, number, number];
+}
+
+function isPrivateIpv4(octets: [number, number, number, number]): boolean {
+  const [a, b] = octets;
+  return (
+    a === 0 || // "this network" / unspecified
+    a === 10 || // private class A
+    a === 127 || // loopback
+    (a === 100 && b >= 64 && b <= 127) || // carrier-grade NAT
+    (a === 169 && b === 254) || // link-local, incl. cloud metadata
+    (a === 172 && b >= 16 && b <= 31) || // private class B
+    (a === 192 && b === 0) || // IETF protocol assignments
+    (a === 192 && b === 168) || // private class C
+    (a === 198 && (b === 18 || b === 19)) || // benchmarking
+    (a === 198 && b === 51) || // documentation range 198.51.100.0/24
+    (a === 203 && b === 0) || // documentation range 203.0.113.0/24
+    a >= 224 // multicast, reserved and broadcast
+  );
+}
+
+/** Decode a trailing IPv4-mapped IPv6 pair (e.g. `::ffff:7f00:1` → 127.0.0.1). */
+function ipv4FromMappedHex(tail: string): [number, number, number, number] | null {
+  if (tail.includes(".")) return parseIpv4(tail);
+  const pair = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+  if (!pair) return null;
+  const high = parseInt(pair[1]!, 16);
+  const low = parseInt(pair[2]!, 16);
+  return [high >> 8, high & 0xff, low >> 8, low & 0xff];
+}
+
+function isPrivateIpv6(hostname: string): boolean {
+  const bare =
+    hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+  const address = bare.toLowerCase();
+  if (address === "::" || address === "::1") return true;
+  // IPv4-mapped / IPv4-compatible forms (::ffff:127.0.0.1, ::ffff:7f00:1, ::127.0.0.1)
+  if (address.startsWith("::ffff:")) {
+    const v4 = ipv4FromMappedHex(address.slice("::ffff:".length));
+    if (v4) return isPrivateIpv4(v4);
+  }
+  if (address.startsWith("::") && !address.startsWith("::ffff:")) {
+    const v4 = ipv4FromMappedHex(address.slice(2));
+    if (v4) return isPrivateIpv4(v4);
+  }
+  if (address.startsWith("fc") || address.startsWith("fd")) return true; // unique local fc00::/7
+  if (/^fe[89ab]/.test(address)) return true; // link-local fe80::/10
+  if (address.startsWith("ff")) return true; // multicast
+  if (address.startsWith("2001:db8:")) return true; // documentation
+  return false;
+}
+
+/** True when a webhook host is loopback, private, link-local, metadata or reserved. */
+export function isBlockedWebhookHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/\.$/, "");
+  if (host === "") return true;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "localhost.localdomain" ||
+    host === "ip6-localhost" ||
+    host === "ip6-loopback" ||
+    host === "metadata" ||
+    host === "metadata.google.internal" ||
+    host === "instance-data"
+  ) {
+    return true;
+  }
+  const v4 = parseIpv4(host);
+  if (v4) return isPrivateIpv4(v4);
+  if (host.includes(":")) return isPrivateIpv6(host);
+  return false;
 }
 
 /** Clamp the cooldown into a range that cannot silence alerts forever or busy-loop. */
