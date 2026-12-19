@@ -101,6 +101,54 @@ dashboard only follows them. When an SDK bump adds, renames or removes vocabular
 5. If a **captured** or **generated** fixture no longer parses under the new SDK, re-capture or
    re-run it. Don't hand-edit XDR or proof JSON to match the new shape.
 
+## Step-by-step workflow
+
+Follow these steps in order whenever a fixture changes. Keep the fixture change, its consumers
+and its inventory row in the same PR.
+
+1. **Identify the fixture and its kind.** Find the file in the inventory table above. The kind
+   decides what you may do: `captured` and `generated` files need a real capture or script run;
+   `pinned` bytes move only with the pin; `mirrored` follows the SDK; `synthetic` builders may be
+   edited freely as long as they stay deterministic.
+2. **Make the smallest source change.**
+   - For a **captured** fixture, re-capture from the public testnet RPC with plain JSON-RPC calls
+     and replace the whole file; never merge fields from two captures.
+   - For a **generated** fixture, run the script named in the inventory (for the Phase 3 proof,
+     read [`tests/fixtures/README.md`](../../tests/fixtures/README.md#re-running-and-diffing-a-re-run-against-this-record)
+     first). Do not hand-edit generated output.
+   - For a **pinned** fixture, change the bytes and the pin together after completing
+     [`docs/operations/artifact-pin-checklist.md`](./artifact-pin-checklist.md).
+   - For a **mirrored** fixture, copy the vocabulary from the installed SDK and update every
+     reason's explanation in the same edit.
+   - For a **synthetic** fixture, edit the builder; keep it deterministic (no `Date.now()`,
+     `Math.random()` or network access).
+3. **Record provenance in the file.** Update `capturedAt`/`ranAt`, `network`, passphrase or RPC URL,
+   and the `note`/`_comment` that says what the file is. A fixture without provenance is treated as
+   untrustworthy even when its values happen to be right.
+4. **Redact before committing.** Run the redaction rules below over the file. A secret seed,
+   `.env.phase3` content, mainnet data, private RPC URL with a key, or personal path must never be
+   committed.
+5. **Update consumers and the inventory row.** If a fixture path, shape or source moved, update the
+   files listed in the Consumers column and the matching row in the inventory block. Update the
+   `tests/fixtures/README.md` page if the change affects the fixture review workflow.
+6. **Run the focused checks.** Start with the focused check from the inventory, run the provenance
+   test (`node --import tsx --test tests/unit/fixtureProvenance.test.ts`), and run the consumer's
+   focused test. Run `npm test` and `npm run test:docs` before pushing. Do not run Prettier on
+   `tests/fixtures/`.
+7. **Review the diff against the rules.** Confirm the inventory parses, the redaction scan passes,
+   no generated file was hand-edited, no unrelated fixture changed, and the PR description states
+   where the bytes came from.
+
+## Common mistakes
+
+| Mistake                                                            | What to do instead                                                                    |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| Editing a captured XDR or proof JSON by hand to make a test pass   | Re-capture from testnet or re-run the generating script; fix the test if it is wrong. |
+| Changing a pinned wasm file without updating `PHASE1_ARTIFACT`     | Update the bytes and pin together, and complete the artifact pin checklist.           |
+| Adding a new file under `tests/fixtures/` without an inventory row | Add the path, kind, source, consumers and focused check to the inventory table.       |
+| Updating `known_reasons` without `reason_explanations`             | Update both together; the provenance test checks them in both directions.             |
+| Running Prettier over `tests/fixtures/`                            | Leave fixture bytes untouched; format source and tests only.                          |
+
 ## Focused commands
 
 ```bash
