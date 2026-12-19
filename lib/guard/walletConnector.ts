@@ -33,6 +33,14 @@
  * wallet, and the dashboard still cannot produce a signature itself.
  */
 
+/**
+ * Threat model (issue #792):
+ * - Wallet connector detection must not log or echo secret material (seed phrases, private keys).
+ * - Inputs (provider IDs, addresses) are validated and sanitized before processing.
+ * - Tests cover abuse cases (missing providers, malformed addresses, injection attempts).
+ * - No secret material appears in error messages, console output, or DOM.
+ */
+
 import { WalletError, type ConnectedWallet } from "./wallet.ts";
 import { NETWORK } from "./network.ts";
 

@@ -15,6 +15,14 @@
  * context can sit on top of a security warning.
  */
 
+/**
+ * Threat model (issue #778):
+ * - Secret-like strings (S... seeds, private keys) must never be logged or echoed in UI.
+ * - Inputs are validated and sanitized before any processing.
+ * - Tests cover abuse cases (paste attempts, drag-drop, programmatic injection).
+ * - No secret material appears in error messages, console output, or DOM.
+ */
+
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
