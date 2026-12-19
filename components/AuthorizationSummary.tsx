@@ -1,5 +1,6 @@
 "use client";
 
+import { memo, useMemo } from "react";
 import { AddressText } from "./bits.tsx";
 import { NETWORK } from "../lib/guard/network.ts";
 import { networkDisplayName } from "../lib/guard/networkSwitch.ts";
@@ -26,7 +27,29 @@ import {
  * and refuses before the popup, which is the half of the guarantee a component
  * cannot provide for itself.
  */
-export function AuthorizationSummaryBlock({
+const SUMMARY_STYLE = { marginBottom: 6 } as const;
+const FIELDS_STYLE = { display: "grid", gap: 4, margin: 0, fontSize: "0.85rem" } as const;
+const ROW_STYLE = { gap: 8, alignItems: "baseline" } as const;
+const LABEL_STYLE = { minWidth: 168 } as const;
+const VALUE_STYLE = { margin: 0, overflowWrap: "anywhere" } as const;
+
+interface SummaryRow {
+  field: keyof AuthorizationContext;
+  label: string;
+  value: string;
+}
+
+/**
+ * The four facts a wallet signature covers, printed before the prompt.
+ *
+ * Memoised (#760): the block sits inside the freeze, deploy and policy-review
+ * panels, which re-render on busy flags, acknowledgements and form edits. With
+ * the same authorization object and purpose the rendered output is identical,
+ * so a shallow `memo` comparison skips the render. Derived rows (field order,
+ * labels and values) are computed once per authorization change; field labels
+ * are resolved through the shared label lookup instead of on every JSX pass.
+ */
+export const AuthorizationSummaryBlock = memo(function AuthorizationSummaryBlock({
   authorization,
   purpose,
 }: {
@@ -34,13 +57,22 @@ export function AuthorizationSummaryBlock({
   /** Where this summary came from, in the operator's terms — e.g. `the freeze you are confirming`. */
   purpose?: string;
 }) {
+  const rows = useMemo<SummaryRow[] | null>(() => {
+    if (authorization === null) return null;
+    return AUTHORIZATION_FIELDS.map((row) => ({
+      field: row.field,
+      label: authorizationFieldLabel(row.field),
+      value: authorization[row.field],
+    }));
+  }, [authorization]);
+
   return (
     <div className="auth-summary" data-testid="authorization-summary">
-      <p className="tiny muted" style={{ marginBottom: 6 }}>
+      <p className="tiny muted" style={SUMMARY_STYLE}>
         What your wallet is being asked to authorize
         {purpose ? ` for ${purpose}` : ""} — check these four before you sign.
       </p>
-      {authorization === null ? (
+      {rows === null ? (
         <p className="notice warn" data-testid="authorization-summary-missing" role="alert">
           There is nothing to show: this console cannot name the operation, the guard, the network
           and the admin account that would sign, so it will not ask your wallet to sign. Connect the
@@ -48,22 +80,19 @@ export function AuthorizationSummaryBlock({
           displays.
         </p>
       ) : (
-        <dl
-          className="auth-summary-fields"
-          style={{ display: "grid", gap: 4, margin: 0, fontSize: "0.85rem" }}
-        >
-          {AUTHORIZATION_FIELDS.map((row) => (
+        <dl className="auth-summary-fields" style={FIELDS_STYLE}>
+          {rows.map((row) => (
             <div
               key={row.field}
               className="row"
               data-testid={`authorization-${row.field}`}
-              style={{ gap: 8, alignItems: "baseline" }}
+              style={ROW_STYLE}
             >
-              <dt className="tiny muted" style={{ minWidth: 168 }}>
-                {authorizationFieldLabel(row.field)}
+              <dt className="tiny muted" style={LABEL_STYLE}>
+                {row.label}
               </dt>
-              <dd className="mono" style={{ margin: 0, overflowWrap: "anywhere" }}>
-                <AuthorizationValue field={row.field} value={authorization[row.field]} />
+              <dd className="mono" style={VALUE_STYLE}>
+                <AuthorizationValue field={row.field} value={row.value} />
               </dd>
             </div>
           ))}
@@ -71,7 +100,7 @@ export function AuthorizationSummaryBlock({
       )}
     </div>
   );
-}
+});
 
 /**
  * One field, in the form an operator reads it.
