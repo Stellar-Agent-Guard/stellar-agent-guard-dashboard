@@ -106,7 +106,31 @@ const OFFSET_PATTERN = /^(?:GMT|UTC|Z)([+-])(\d{2}):?(\d{2})$/;
 const BARE_ZONE_PATTERN = /^(?:GMT|UTC|Z)$/;
 const DAY_MS = 86_400_000;
 
-/** A message when `value` is not a `HH:MM` clock, otherwise null. */
+interface ClockParts {
+  hour: number;
+  minute: number;
+}
+
+/** Parse `HH:MM` into in-range integers, or null when it is not a valid clock. */
+function parseClock(value: unknown): ClockParts | null {
+  if (typeof value !== "string") return null;
+  const match = CLOCK_PATTERN.exec(value);
+  if (!match) return null;
+  const hour = Number(match[1] ?? "");
+  const minute = Number(match[2] ?? "");
+  if (!Number.isInteger(hour) || !Number.isInteger(minute)) return null;
+  if (hour < 0 || hour >= 24 || minute < 0 || minute >= 60) return null;
+  return { hour, minute };
+}
+
+/**
+ * Validate a `HH:MM` wall-clock value.
+ *
+ * Returns an operator-facing message when `value` is not a valid 24-hour clock,
+ * otherwise null. The specific message distinguishes a non-string, a malformed
+ * shape, an hour out of range and a minute out of range so the panel can point
+ * at the field that needs fixing.
+ */
 export function validateQuietHoursClock(value: unknown): string | null {
   if (typeof value !== "string") return "Times must be written like 22:00.";
   const match = CLOCK_PATTERN.exec(value);
@@ -116,8 +140,8 @@ export function validateQuietHoursClock(value: unknown): string | null {
   if (!Number.isInteger(hour) || !Number.isInteger(minute)) {
     return "Use a 24-hour HH:MM time, like 22:00.";
   }
-  if (hour >= 24) return "The hour must be between 00 and 23.";
-  if (minute >= 60) return "The minute must be between 00 and 59.";
+  if (hour < 0 || hour >= 24) return "The hour must be between 00 and 23.";
+  if (minute < 0 || minute >= 60) return "The minute must be between 00 and 59.";
   return null;
 }
 
@@ -149,9 +173,18 @@ function usableQuietHoursTimeZone(value: unknown): string {
 
 /** `HH:MM` into minutes past local midnight, or null when it is not a clock. */
 function clockMinutes(value: unknown): number | null {
-  if (validateQuietHoursClock(value) !== null) return null;
-  const [hour, minute] = (value as string).split(":");
-  return Number(hour) * 60 + Number(minute);
+  const parts = parseClock(value);
+  return parts === null ? null : parts.hour * 60 + parts.minute;
+}
+
+/** Keep a stored clock when valid, otherwise fall back to that field's default. */
+function normalizeClockValue(value: unknown, fallback: string): string {
+  return validateQuietHoursClock(value) === null ? String(value) : fallback;
+}
+
+/** Keep a stored zone when valid, otherwise fall back to that field's default. */
+function normalizeTimeZoneValue(value: unknown, fallback: string): string {
+  return validateQuietHoursTimeZone(value) === null ? String(value).trim() : fallback;
 }
 
 /**
@@ -175,16 +208,9 @@ export function normalizeQuietHours(value: unknown): QuietHoursSchedule {
     // Strictly `true`: a string, a `1` or a stray object is not somebody
     // switching the feature on.
     enabled: record.enabled === true,
-    start:
-      validateQuietHoursClock(record.start) === null
-        ? String(record.start)
-        : DEFAULT_QUIET_HOURS.start,
-    end:
-      validateQuietHoursClock(record.end) === null ? String(record.end) : DEFAULT_QUIET_HOURS.end,
-    timeZone:
-      validateQuietHoursTimeZone(record.timeZone) === null
-        ? String(record.timeZone).trim()
-        : DEFAULT_QUIET_HOURS.timeZone,
+    start: normalizeClockValue(record.start, DEFAULT_QUIET_HOURS.start),
+    end: normalizeClockValue(record.end, DEFAULT_QUIET_HOURS.end),
+    timeZone: normalizeTimeZoneValue(record.timeZone, DEFAULT_QUIET_HOURS.timeZone),
     breakThrough: normalizeBreakThrough(record.breakThrough),
   };
 }
