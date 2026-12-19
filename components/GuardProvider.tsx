@@ -119,7 +119,7 @@ import {
   type NetworkMismatch,
   type NetworkSwitchOutcome,
 } from "../lib/guard/networkSwitch.ts";
-import { isObserverSession, readSourceFor } from "../lib/guard/observerMode.ts";
+import { assertWriteAllowed, isObserverSession, readSourceFor } from "../lib/guard/observerMode.ts";
 import { createWalletSessionGuard } from "../lib/guard/walletSession.ts";
 import { memoryWiper } from "../lib/guard/memoryWiper.ts";
 import type { WalletSigner } from "../lib/guard/submit.ts";
@@ -868,18 +868,15 @@ export function GuardProvider({
           "NEXT_PUBLIC_DEMO_MODE and drop ?demo=true to sign with a real wallet.",
       );
     }
-    if (!wallet) {
-      throw new Error(
-        "This console is in observer mode: no admin wallet is connected, so nothing can be signed. " +
-          "Connect the admin wallet to perform this action.",
-      );
-    }
+    // Hard enforcement, not just a disabled button: observer mode cannot obtain
+    // a signer, so no write path can reach a signing prompt without a wallet.
+    const address = assertWriteAllowed(wallet);
     // The connector that opened the session signs with it. The Freighter
     // fallback covers the silent reconnect on page load, where an address was
     // read from an already-authorized extension without a connector being built.
     const connector = connectorRef.current;
-    if (connector) return connectorSigner(connector, wallet.address, NETWORK.passphrase);
-    return freighterSigner(wallet.address, NETWORK.passphrase);
+    if (connector) return connectorSigner(connector, address, NETWORK.passphrase);
+    return freighterSigner(address, NETWORK.passphrase);
   }, [wallet, demo]);
 
   const refresh = useCallback(async () => {
