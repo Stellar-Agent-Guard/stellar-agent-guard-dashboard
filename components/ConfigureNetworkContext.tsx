@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import {
   NETWORK,
   redactEndpointUrl,
@@ -63,7 +63,17 @@ const QUALITY_LABELS: Record<EndpointHealthQuality, string> = {
   unhealthy: "Unhealthy",
 };
 
-export function ConfigureNetworkContext({
+/**
+ * Network identity, endpoint health and failover rehearsal panel.
+ *
+ * Render cost (#764): URL redaction/origin sanitization, hostname parsing,
+ * health assessment, mismatch detection and the filtered sample history are
+ * memoised on their actual inputs instead of recomputed on every state change
+ * (typing a candidate URL, probe/rehearsal progress, confirmation toggles).
+ * The component itself is `memo`-ised and its async handlers are stable
+ * callbacks, so local form state only re-renders what changed.
+ */
+export const ConfigureNetworkContext = memo(function ConfigureNetworkContext({
   networkName = NETWORK.name,
   rpcUrl = NETWORK.rpcUrl,
   walletPassphrase,
@@ -84,25 +94,38 @@ export function ConfigureNetworkContext({
   const [rehearsalResult, setRehearsalResult] = useState<FailoverRehearsalResult | null>(null);
   const [confirmingWriteSwitch, setConfirmingWriteSwitch] = useState(false);
 
-  const safeRpcUrl = redactEndpointUrl(rpcUrl);
-  const safeOrigin = sanitizeEndpointOrigin(rpcUrl);
-  const allSamples = externalHealthSamples
-    ? [...externalHealthSamples, ...recordedSamples]
-    : recordedSamples;
-  const healthAssessment = assessEndpointHealth(allSamples, {
-    endpoint: rpcUrl,
-    network: networkName,
-  });
+  const safeRpcUrl = useMemo(() => redactEndpointUrl(rpcUrl), [rpcUrl]);
+  const safeOrigin = useMemo(() => sanitizeEndpointOrigin(rpcUrl), [rpcUrl]);
+  const hostname = useMemo(() => rpcHostname(rpcUrl), [rpcUrl]);
+  const allSamples = useMemo(
+    () =>
+      externalHealthSamples ? [...externalHealthSamples, ...recordedSamples] : recordedSamples,
+    [externalHealthSamples, recordedSamples],
+  );
+  const healthAssessment = useMemo(
+    () => assessEndpointHealth(allSamples, { endpoint: rpcUrl, network: networkName }),
+    [allSamples, rpcUrl, networkName],
+  );
+  const historySamples = useMemo(
+    () =>
+      allSamples
+        .filter((sample) => sample.endpointOrigin === safeOrigin && sample.network === networkName)
+        .slice(-5),
+    [allSamples, safeOrigin, networkName],
+  );
 
-  const mismatch: NetworkMismatch | null =
-    walletPassphrase !== undefined
-      ? detectNetworkMismatch(walletPassphrase, undefined, {
-          targetNetwork: networkName,
-          walletNetwork: walletNetwork ?? null,
-        })
-      : null;
+  const mismatch: NetworkMismatch | null = useMemo(
+    () =>
+      walletPassphrase !== undefined
+        ? detectNetworkMismatch(walletPassphrase, undefined, {
+            targetNetwork: networkName,
+            walletNetwork: walletNetwork ?? null,
+          })
+        : null,
+    [walletPassphrase, networkName, walletNetwork],
+  );
 
-  async function handleProbe() {
+  const handleProbe = useCallback(async () => {
     setProbing(true);
     try {
       const probeFn = probeImpl ?? probeReadOnlyEndpoint;
@@ -144,9 +167,9 @@ export function ConfigureNetworkContext({
     } finally {
       setProbing(false);
     }
-  }
+  }, [probeImpl, rpcUrl, safeOrigin, networkName, onProbe]);
 
-  async function handleRehearseFailover() {
+  const handleRehearseFailover = useCallback(async () => {
     setRehearsing(true);
     try {
       const expectedPassphrase = walletPassphrase ?? NETWORK.passphrase;
@@ -178,14 +201,14 @@ export function ConfigureNetworkContext({
     } finally {
       setRehearsing(false);
     }
-  }
+  }, [rehearseImpl, candidateUrl, walletPassphrase, networkName, onRehearseFailover]);
 
-  async function handleConfirmWriteSwitch() {
+  const handleConfirmWriteSwitch = useCallback(async () => {
     if (onConfirmWriteNetwork) {
       await onConfirmWriteNetwork(networkName);
     }
     setConfirmingWriteSwitch(false);
-  }
+  }, [onConfirmWriteNetwork, networkName]);
 
   if (!interactive) {
     return (
@@ -198,7 +221,7 @@ export function ConfigureNetworkContext({
           data-testid="configure-rpc-hostname"
           title={safeRpcUrl}
         >
-          {rpcHostname(rpcUrl)}
+          {hostname}
         </code>
         <a
           href={EVALUATE_ENDPOINTS_GUIDE_PATH}
@@ -229,7 +252,7 @@ export function ConfigureNetworkContext({
           data-testid="configure-rpc-hostname"
           title={safeRpcUrl}
         >
-          {rpcHostname(rpcUrl)}
+          {hostname}
         </code>
         <CopyButton value={safeCopyEndpoint(rpcUrl)} label="RPC endpoint" className="tiny" />
         <a
@@ -315,16 +338,13 @@ export function ConfigureNetworkContext({
         )}
         {allSamples.length > 0 && (
           <ul className="health-history-list" data-testid="health-history-list">
-            {allSamples
-              .filter((s) => s.endpointOrigin === safeOrigin && s.network === networkName)
-              .slice(-5)
-              .map((sample, idx) => (
-                <li key={`${sample.recordedAt}-${idx}`} data-testid="health-history-item">
-                  <span>{sample.endpointOrigin}</span> · <span>{sample.network}</span> ·{" "}
-                  <span>{sample.ok ? "ok" : (sample.failure ?? "failed")}</span> ·{" "}
-                  <span>{sample.latencyMs} ms</span>
-                </li>
-              ))}
+            {historySamples.map((sample, idx) => (
+              <li key={`${sample.recordedAt}-${idx}`} data-testid="health-history-item">
+                <span>{sample.endpointOrigin}</span> · <span>{sample.network}</span> ·{" "}
+                <span>{sample.ok ? "ok" : (sample.failure ?? "failed")}</span> ·{" "}
+                <span>{sample.latencyMs} ms</span>
+              </li>
+            ))}
           </ul>
         )}
       </section>
@@ -423,4 +443,4 @@ export function ConfigureNetworkContext({
       )}
     </div>
   );
-}
+});
