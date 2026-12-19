@@ -85,16 +85,51 @@ export interface OfflineView {
 }
 
 /**
+ * The endpoint label offline detection is allowed to show.
+ *
+ * Connectivity is detected from the browser's own online signal, not by
+ * probing an RPC URL. When an endpoint is mentioned alongside an offline state
+ * it is reduced to its scheme, host and port: path segments, query strings,
+ * fragments and embedded credentials never leave this function. Anything that
+ * is not a parseable http(s) URL becomes the generic label, so malformed input
+ * cannot be reflected back into the UI or a log line.
+ */
+export function safeOfflineEndpoint(endpoint: string): string {
+  if (typeof endpoint !== "string" || endpoint.length === 0 || endpoint.length > 2048) {
+    return "the configured endpoint";
+  }
+  try {
+    const parsed = new URL(endpoint);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return "the configured endpoint";
+    }
+    return parsed.origin;
+  } catch {
+    return "the configured endpoint";
+  }
+}
+
+/**
  * The one decision about what an offline (or read-blocked) console may do.
  *
  * Kept out of the components so the three states — online and readable, offline
  * with a cached shell, online but the required live read failed — are testable
  * without a browser.
  */
-export function evaluateOffline(input: { online: boolean; liveReadFailed: boolean }): OfflineView {
+export function evaluateOffline(input: {
+  online: boolean;
+  liveReadFailed: boolean;
+  /** Optional RPC endpoint; only its sanitized origin is ever shown. */
+  endpoint?: string;
+}): OfflineView {
   if (input.online && !input.liveReadFailed) {
     return { visible: false, writesDisabled: false, title: "", detail: "" };
   }
+
+  const endpointNote =
+    input.endpoint === undefined
+      ? ""
+      : ` Offline detection is passive (browser connectivity only) and does not probe ${safeOfflineEndpoint(input.endpoint)}.`;
 
   if (!input.online) {
     return {
@@ -102,7 +137,8 @@ export function evaluateOffline(input: { online: boolean; liveReadFailed: boolea
       writesDisabled: true,
       title: OFFLINE_SHELL_TITLE,
       detail:
-        "There is no network connection, so any values on screen are from the last successful live read — not current chain state — and the interface itself may be the cached shell. Nothing can be prepared or submitted until a live read succeeds.",
+        "There is no network connection, so any values on screen are from the last successful live read — not current chain state — and the interface itself may be the cached shell. Nothing can be prepared or submitted until a live read succeeds." +
+        endpointNote,
     };
   }
 
@@ -111,6 +147,7 @@ export function evaluateOffline(input: { online: boolean; liveReadFailed: boolea
     writesDisabled: true,
     title: WRITES_UNAVAILABLE_TITLE,
     detail:
-      "The live read a write must preflight failed, so the console will not submit blind. Retry the read; write actions re-enable as soon as it succeeds.",
+      "The live read a write must preflight failed, so the console will not submit blind. Retry the read; write actions re-enable as soon as it succeeds." +
+      endpointNote,
   };
 }
