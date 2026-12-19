@@ -27,7 +27,8 @@ function getStore(): Record<string, CacheEntry> {
   if (typeof sessionStorage === "undefined") return memoryStore;
   try {
     const raw = sessionStorage.getItem(BYTECODE_CACHE_STORAGE_KEY);
-    if (raw === _cachedRaw && _cachedStore !== null) return _cachedStore as Record<string, CacheEntry>;
+    if (raw === _cachedRaw && _cachedStore !== null)
+      return _cachedStore as Record<string, CacheEntry>;
     _cachedRaw = raw;
     _cachedStore = raw ? JSON.parse(raw) : {};
     return _cachedStore as Record<string, CacheEntry>;
