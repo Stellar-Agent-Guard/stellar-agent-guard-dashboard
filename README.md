@@ -2,8 +2,8 @@
 <img src="Gemini_Generated_Image_mvimg2mvimg2mvim.jpeg" alt="Stellar Agent Guard" width="700"/>
 </p>
 <p align="center">
-<a href="https://github.com/aigbagbobila/stellar-agent-guard-dashboard/actions/workflows/ci.yml">
-<img src="https://github.com/aigbagbobila/stellar-agent-guard-dashboard/actions/workflows/ci.yml/badge.svg" alt="CI"/>
+<a href="https://github.com/Stellar-Agent-Guard/stellar-agent-guard-dashboard/actions/workflows/ci.yml">
+<img src="https://github.com/Stellar-Agent-Guard/stellar-agent-guard-dashboard/actions/workflows/ci.yml/badge.svg" alt="CI"/>
 </a>
 <a href="LICENSE">
 <img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"/>
@@ -23,9 +23,9 @@
 
 **Client-side operator console for Stellar Agent Guard: deploy smart accounts, configure spending guardrails, monitor live telemetry, and trigger emergency freezes.**
 
-An autonomous agent holding a wallet has a single point of failure: one prompt-injection or one buggy loop can drain it. Stellar Agent Guard makes that impossible on-chain — the agent's funds stay in its own smart account, and _every_ transaction the account must authorize is intercepted by the contract's `__check_auth` and rejected pre-broadcast unless it satisfies the operator's installed policy: per-transaction spend caps, a rolling-window spend limit, recipient/asset allowlists, protocol allowlists, a pause switch, and a dead-man switch. This dashboard provides the operator's command console: a pure client-side Next.js interface for Freighter wallets to inspect guard status, deploy and configure account-level spending policies via a no-code form, view live event telemetry, and execute immediate panic-button freezes confirmed directly from the contract.
+An autonomous agent holding a wallet has a single point of failure: one prompt-injection or one buggy loop can drain it. Stellar Agent Guard makes that impossible on-chain — the agent's funds stay in its own smart account, and _every_ transaction the account must authorize is intercepted by the contract's `__check_auth` and rejected pre-broadcast unless it satisfies the operator's installed policy: per-transaction spend caps, a rolling-window spend limit, recipient/asset allowlists, protocol allowlists, a pause switch, and a dead-man switch. This dashboard provides the operator's command console: a pure client-side Next.js interface for Freighter, Albedo and xBull browser wallets to inspect guard status, deploy and configure account-level spending policies via a no-code form, view live event telemetry, and execute immediate panic-button freezes confirmed directly from the contract.
 
-**Status: Phase 3 built, with Phase 2 publish status honestly disclosed.** Pure consumer of [stellar-agent-guard-sdk](https://github.com/aigbagbobila/stellar-agent-guard-sdk) and Soroban RPC. Holds no secrets and has no server component: every write is signed by the operator's own wallet and broadcast directly to Soroban RPC. Consumes the SDK from a committed vendored tarball (`vendor/stellar-agent-guard-sdk-0.1.1.tgz`, built from the SDK's `main`) so CI and offline builds resolve the exact, reviewable bytes; version 0.1.0 of the package is also published to npm, while the vendored 0.1.1 is not yet published (see the Phase 2 table below).
+**Status: Phase 3 built, with Phase 2 publish status honestly disclosed.** Pure consumer of [stellar-agent-guard-sdk](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk) and Soroban RPC. Holds no secrets and has no server component: every write is signed by the operator's own wallet and broadcast directly to Soroban RPC. Consumes the SDK from a committed vendored tarball (`vendor/stellar-agent-guard-sdk-0.1.1.tgz`, built from the SDK's `main`) so CI and offline builds resolve the exact, reviewable bytes; version 0.1.0 of the package is also published to npm, while the vendored 0.1.1 is not yet published (see the Phase 2 table below).
 
 > **Provenance check.** `vendor/sdk-provenance.json` records the tarball's SHA-256/SHA-512 and source revision; `npm run check:sdk-provenance` (run in CI) hashes the committed bytes against it without unpacking them.
 >
@@ -53,16 +53,16 @@ An autonomous agent holding a wallet has a single point of failure: one prompt-i
 
 Enforcement happens **inside the account itself**, via Soroban's native Custom Account Abstraction — not in a wrapper contract in front of funds, and not in an off-chain service.
 
-- **Zero-backend client security**: The dashboard contains no backend server, no database, and no API routes handling private keys. Every transaction is constructed in the operator's browser, signed via their own Freighter wallet, and broadcast directly to Soroban RPC.
+- **Zero-backend client security**: The dashboard contains no backend server, no database, and no API routes handling private keys. Every transaction is constructed in the operator's browser, signed via their own browser wallet (Freighter, Albedo or xBull), and broadcast directly to Soroban RPC.
 - **On-chain bytecode verification**: When deploying a new guard account, the dashboard fetches the contract bytecode directly off the testnet ledger, verifies its SHA-256 hash against the pinned Phase 1 artifact (`f47919...`), predicts the contract address pre-signing, and re-reads the deployed contract to confirm execution integrity.
 - **Explicit dual-freeze semantics**: The console clearly distinguishes between an **admin freeze** (operator panic button, `admin_frozen = true`) and a **dead-man-switch freeze** (agent missed heartbeat grace window, derived from `last_heartbeat`), avoiding operator confusion during emergency triage.
 - **No mock state**: Every policy field, balance, and status indicator is read live from Soroban RPC with discrete per-read error reporting. A failed RPC call renders an explicit error — never a silent zero that looks like an empty policy.
 
-> ⚠️ **Disclaimer:** This is unaudited security tooling that gates real fund access. Do not deploy to mainnet without an independent audit. See the contracts repo's [SECURITY.md](https://github.com/aigbagbobila/stellar-agent-guard-contracts/blob/main/SECURITY.md).
+> ⚠️ **Disclaimer:** This is unaudited security tooling that gates real fund access. Do not deploy to mainnet without an independent audit. See the contracts repo's [SECURITY.md](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/SECURITY.md).
 
 ## What it does
 
-- **No-code guardrail configurator (`/configure`)**: Interactive form for defining spending policies without writing code: per-transaction cap, rolling-window cap and length, asset allowlists, recipient allowlists, protocol allowlists, active execution windows, pause state, and dead-man switch grace periods. Validates inputs locally before prompting Freighter, preflights the exact encoded config with the contract's read-only `validate_policy` so a SPEC §8 rejection is reported with the failing rule before any signature (an unavailable read never blocks — `set_policy` still rejects with `invalid_config` on chain), then encodes via SDK `policyToScVal` and executes `set_policy`.
+- **No-code guardrail configurator (`/configure`)**: Interactive form for defining spending policies without writing code: per-transaction cap, rolling-window cap and length, asset allowlists, recipient allowlists, protocol allowlists, active execution windows, pause state, and dead-man switch grace periods. Validates inputs locally before prompting the wallet, preflights the exact encoded config with the contract's read-only `validate_policy` so a SPEC §8 rejection is reported with the failing rule before any signature (an unavailable read never blocks — `set_policy` still rejects with `invalid_config` on chain), then encodes via SDK `policyToScVal` and executes `set_policy`.
 - **Versioned policy JSON (`.guard-policy.json`)**: Schema version 2 exports the policy fields and public network name only. Import validates the schema, network match, and Stellar account/contract identifier types, then presents a preview before applying values to the editable draft. Version 1 files are rejected because they do not identify a network; imported data never counts as installed chain state and must still pass the normal validation, simulation, signing, and post-write read.
 - **Artifact-verified guard deployment**: Deploys fresh guard accounts from verified on-chain WASM bytecode with cryptographic address prediction.
 - **Deployment verification receipt**: After a deploy, the panel produces a downloadable, client-generated JSON record — capture time, network, predicted and deployed addresses, pinned artifact hash and length, transaction references, and explicit per-check outcomes. It is not a signed credential: the format has no field for a secret key, a signed envelope or wallet session details, and it reports `verified` only when the post-deploy live read matched the pinned bytecode. A refused deploy and a failed or skipped read are recorded as `failed`/`unavailable`, never as success.
@@ -80,7 +80,7 @@ Enforcement happens **inside the account itself**, via Soroban's native Custom A
 - **Observer mode**: With no wallet connected, reads still run by attributing the read-only simulation to a fallback source account. The header says the session is observing, and every write control explains why it is disabled instead of going silently inert.
 - **Wallet/network guard**: A detected network mismatch renders as an inline warning bar with a one-click switch request, and a declined request is reported as declined — never as a false breakdown.
 - **Opt-in security alerts**: An optional two-beep Web Audio chime and a browser notification when the guard blocks a call, an admin freeze lands, or a policy is revoked. Both channels default off. One block is announced once: a re-polled event, or the same tab reopened, does not re-notify it, and the record resets when the network or the watched guard set changes. The panel states the channel's _effective_ state — what you switched on and what the browser actually permits are shown separately, and permission is asked for only when you click enable, never on load. Which **event classes** may interrupt is a separate choice, ticked one class at a time (blocked calls, freezes, revocations); all three start on, and a stored record written before the choice existed keeps them on rather than disarming somebody who already had alerts enabled. Optional **quiet hours** hold this tab's own chime and notifications back across a local window (`22:00`–`07:00`) read in an IANA time zone the operator names, with the offset actually in force and the daylight-saving length of that day disclosed in the same line, and a separately configurable list of classes allowed through. Quiet hours change whether this tab makes noise — never whether the guard enforced anything, and never what the feed shows.
-- **Operator accelerators**: A `Cmd`/`Ctrl`+`K` command palette, dark/light/high-contrast themes, an address book, a drag-to-reorder dashboard grid, and an unsigned-XDR export/import path for multisig or air-gapped signing.
+- **Operator accelerators**: Dark/light/high-contrast themes, an address book, a drag-to-reorder dashboard grid, and an unsigned-XDR export/import path for multisig or air-gapped signing. A command palette component exists in the codebase but is not mounted on any shipped screen yet (see the [Keyboard & Screen-Reader Guide](./docs/guides/keyboard-and-screen-reader.md)).
 - **Fleet overview (`/fleet`)**: One table of every registered guard instance with its live on-chain state, so an operator running more than one agent does not have to open them one at a time.
 - **Printable compliance report**: A `@media print` stylesheet and a "Print compliance report" action render a clean, paginated summary of the contract id, pinned bytecode hash, active policy and freeze state for auditors.
 
@@ -89,7 +89,7 @@ Enforcement happens **inside the account itself**, via Soroban's native Custom A
 ### Installation
 
 ```bash
-git clone https://github.com/aigbagbobila/stellar-agent-guard-dashboard.git
+git clone https://github.com/Stellar-Agent-Guard/stellar-agent-guard-dashboard.git
 cd stellar-agent-guard-dashboard
 npm ci
 npm run dev
@@ -144,8 +144,7 @@ steps and for what it does and does not prove.
 
 ### Screens
 
-- **`/` (Console Overview)**: Displays connected wallet, active guard address, current balance, policy parameters summary, dead-man switch countdown, live telemetry event stream, and the emergency panic button. Raises a warning-tier banner whenever the guard reports no policy installed — the default-deny state, where every transaction is blocked until one is configured — with a call to action that carries the current guard into the configurator. An unread `status()` is reported as an error, never as "no policy". Each failed read carries its own retry that re-reads only that field — bound to the current guard and network, with late responses after a context change discarded — and a dead-man countdown drawn from a read more than a minute old is labelled stale rather than presented as current.
-- **`/` (Console Overview)**: Displays connected wallet, active guard address, current balance, policy parameters summary, dead-man switch countdown, live telemetry event stream, transaction history, multisig approvals, an unsigned-XDR submit panel, and the emergency panic button.
+- **`/` (Console Overview)**: Displays connected wallet, active guard address, current balance, policy parameters summary, dead-man switch countdown, live telemetry event stream, transaction history, multisig approvals, an unsigned-XDR submit panel, and the emergency panic button. Raises a warning-tier banner whenever the guard reports no policy installed — the default-deny state, where every transaction is blocked until one is configured — with a call to action that carries the current guard into the configurator. An unread `status()` is reported as an error, never as "no policy". Each failed read carries its own retry that re-reads only that field — bound to the current guard and network, with late responses after a context change discarded — and a dead-man countdown drawn from a read more than a minute old is labelled stale rather than presented as current.
 - **`/configure` (Policy Configurator & Deployment)**:
   - Keep the configured network name and RPC hostname visible beside the page title; switching controls remain in the wallet bar.
   - Deploy fresh guard accounts from verified on-chain WASM bytecode.
@@ -153,33 +152,25 @@ steps and for what it does and does not prove.
   - Configure spending policy parameters with real-time validation.
   - Sign and submit `set_policy` transactions.
   - Show the same default-deny banner while nothing is installed, and disable the revoke action — the state it would produce is already in force.
-
-### Key Components & Actions
-
-- **`DeployPanel`**: Fetches bytecode, verifies SHA-256 hash (`f47919...`), predicts custom account address, prompts Freighter signature, and initializes admin + agent keys.
-- **`PolicyForm`**: Real-time form validation, encoding via SDK `policyToScVal`, Freighter signing, and transaction broadcast. Deep links (`/configure?guard=C…`) adopt the guard named in the URL, so navigating from the console's default-deny banner does not silently show a different account's state.
-- **`/fleet` (Fleet Overview)**: One table of every registered guard instance with its live on-chain state, for operators running more than one guarded agent.
 - **`/deploy` (Deploy)**: The deployment step on its own addressable screen, with the wallet bar and guard selector in front of it.
+- **`/fleet` (Fleet Overview)**: One table of every registered guard instance with its live on-chain state, for operators running more than one guarded agent.
 - **`/panic` (Emergency Freeze)**: Live `status()` and the two-step panic button on one page, reachable by URL without navigating.
 
 ### Key Components & Actions
 
 - **`DeployPanel`**: Fetches bytecode, verifies SHA-256 hash (`f47919...`), predicts custom account address, prompts the wallet signature, and initializes admin + agent keys.
-- **`PolicyForm`**: Real-time form validation, encoding via SDK `policyToScVal`, wallet signing, and transaction broadcast.
+- **`PolicyForm`**: Real-time form validation, encoding via SDK `policyToScVal`, wallet signing, and transaction broadcast. Deep links (`/configure?guard=C…`) adopt the guard named in the URL, so navigating from the console's default-deny banner does not silently show a different account's state.
 - **`PanicPanel`**: Emergency freeze workflow:
   - Prompts explicit operator confirmation modal.
   - Submits wallet-signed `freeze()` transaction.
   - Re-reads contract `status()` to verify `admin_frozen = true`.
   - Provides wallet-signed `unfreeze()` to restore normal operations.
-- **`TelemetryFeed`**: Cursor-based polling of `event_auth_checked` topics from Soroban RPC for up to `FEED_GUARD_CAP` (5) guards simultaneously, decoding contract outcomes and reason codes. Each row carries a severity tier — blocked rows are marked from the danger token, diagnostic-stream rows from the warn token, and the committed-vs-diagnostic stream is labelled on every row — so blocks are findable by looking rather than by reading, with the tier always also stated in words. Every row also states **where its values came from**, because the two kinds are not equally trustworthy: the chain's own bytes (ledger, close time, transaction hash, retained XDR) are `raw`, the labels the SDK _concluded_ from the topic symbols (`kind`, `decision`, `decision.reason`, `contractId`) are `decoded`, and a field that is simply absent counts as `unknown` — so an unread refusal reads `reason unknown` instead of `blocked`, and an unrecognised topic is shown as its raw symbol rather than dressed up as a label. The line names the decoder and its version (`decoded by stellar-agent-guard-sdk 0.1.1 · 4 raw · 5 decoded · 0 unknown`), and the version is pinned in test against the installed package's manifest so the row cannot credit a build that did not decode it. No sound: operator consoles run unattended and muted. Each row also carries its source guard's registry label, and a guard-chip filter narrows the merged feed. Which guards fill the `FEED_GUARD_CAP` slots is chosen here: the panel offers every registry guard, pins the actively-selected guard, and labels the registry entries left outside the cap as _not tailed_ instead of dropping them silently. A separate line reports poll health — pending, healthy, overdue, or failing with the last error — from the poll attempts themselves, so an error that ends a poll round never rewrites the event rows already on screen and an empty-but-answering round is not shown as a breakdown.
+- **`TelemetryFeed`**: Cursor-based polling of `event_auth_checked` topics from Soroban RPC for up to `FEED_GUARD_CAP` (5) guards simultaneously, decoding contract outcomes and reason codes. Each row carries a severity tier — blocked rows are marked from the danger token, diagnostic-stream rows from the warn token, and the committed-vs-diagnostic stream is labelled on every row — so blocks are findable by looking rather than by reading, with the tier always also stated in words. Every row also states **where its values came from**, because the two kinds are not equally trustworthy: the chain's own bytes (ledger, close time, transaction hash, retained XDR) are `raw`, the labels the SDK _concluded_ from the topic symbols (`kind`, `decision`, `decision.reason`, `contractId`) are `decoded`, and a field that is simply absent counts as `unknown` — so an unread refusal reads `reason unknown` instead of `blocked`, and an unrecognised topic is shown as its raw symbol rather than dressed up as a label. The line names the decoder and its version (`decoded by stellar-agent-guard-sdk 0.1.1 · 4 raw · 5 decoded · 0 unknown`), and the version is pinned in test against the installed package's manifest so the row cannot credit a build that did not decode it. Each row also carries its source guard's registry label, and a guard-chip filter narrows the merged feed. Which guards fill the `FEED_GUARD_CAP` slots is chosen here: the panel offers every registry guard, pins the actively-selected guard, and labels the registry entries left outside the cap as _not tailed_ instead of dropping them silently. The feed itself plays no sound; optional audio and browser notifications are handled by the opt-in `TelemetryAlerts` panel, whose channels default off. A separate line reports poll health — pending, healthy, overdue, or failing with the last error — from the poll attempts themselves, so an error that ends a poll round never rewrites the event rows already on screen and an empty-but-answering round is not shown as a breakdown.
 - **`SetupWizard`**: The post-deploy checklist. Steps derive from `isInitialized()`, `status()` and `policy()`; only the operator's own live re-read can turn the verify step green (mirroring `PanicPanel`'s mandatory on-chain re-read). The only persisted state is the dismiss flag and the deploy marker.
-- **`WalletBar`**: Displays Freighter connection status, address, and network validation.
-- **`TelemetryFeed`**: Cursor-based polling of `event_auth_checked` topics from Soroban RPC, decoding contract outcomes and reason codes.
 - **`WalletBar`**: Wallet connection status, address, network validation, the Freighter / Albedo / xBull connector picker, and the multi-guard switcher (saved per network, add-by-address verified with a live `status()` read, rename, and confirm-gated delete).
 - **`FleetTable`**: Live per-instance status across every registered guard account.
 - **`TxHistoryTable`** / **`MultisigTracker`**: The locally recorded submission history and pending multisig approvals.
 - **`SubmitSignedXDRPanel`**: Imports and broadcasts an externally signed transaction envelope for multisig or air-gapped signing.
-- **`CommandPalette`** (`Cmd`/`Ctrl`+`K`): Keyboard-navigable navigation, guard-instance search, and quick actions.
 - **`ThemeToggle`**: Dark / light / high-contrast themes, following the OS preference until the operator chooses.
 - **`AddressBookModal`** / **`MigrationWizard`**: Saved recipients — nicknames and imported names are screened against a documented label policy that rejects invisible and control characters with a field-level error while preserving international text — and a guided policy-migration flow.
 - **`DashboardGrid`**: Operator-arranged, persisted panel layout.
@@ -200,12 +191,14 @@ The step-by-step procedures below cover the console's high-stakes operations. Th
 
 ## Developer Guides
 
-| Guide                                                                           | Description                                                                                                                                                                                                                                                                                                                                           |
-| ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [**Agent Integration Guide**](./docs/guides/agent-integration.md)               | Connecting custom AI agent runtimes (TypeScript, Python, LangChain, ElizaOS) to a deployed Guard, configuring environment variables, sending heartbeats, and diagnosing telemetry in the dashboard.                                                                                                                                                   |
-| [**Air-Gapped Multisig Signing**](./docs/guides/air-gapped-multisig-signing.md) | The full round trip for offline multisig approvals: verifying the network, exporting an unsigned envelope, collecting partial signatures, checking remaining signer weight, reviewing and submitting, plus recovery for stale sequences, expired envelopes and rejected transactions.                                                                 |
-| [**Glossary**](./docs/glossary.md)                                              | Precise technical definitions of every Stellar, Soroban and Stellar Agent Guard term used across this project — Soroban Auth Context, SAC, Stroop, Rolling Window, DMS, Diagnostic Event, Pre-flight Simulation, Pinned Bytecode, Footprint and more — with an alphabetical index, cross-references, and links to official Stellar documentation.     |
-| [**Registry Backups vs. On-Chain State**](./docs/guides/registry-backups.md)    | What the fleet tab's "Restore previous registry" undo does and does not hold: the included/excluded data, both network-scoping layers and which one actually fires, the restore conflicts a merge resolves silently (including a rename overwritten by the older capture), and what a backup therefore is not. Linked from the cleanup notice itself. |
+| Guide                                                                             | Description                                                                                                                                                                                                                                                                                                                                           |
+| --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [**Agent Integration Guide**](./docs/guides/agent-integration.md)                 | Connecting custom AI agent runtimes (TypeScript, Python, LangChain, ElizaOS) to a deployed Guard, configuring environment variables, sending heartbeats, and diagnosing telemetry in the dashboard.                                                                                                                                                   |
+| [**Air-Gapped Multisig Signing**](./docs/guides/air-gapped-multisig-signing.md)   | The full round trip for offline multisig approvals: verifying the network, exporting an unsigned envelope, collecting partial signatures, checking remaining signer weight, reviewing and submitting, plus recovery for stale sequences, expired envelopes and rejected transactions.                                                                 |
+| [**Glossary**](./docs/glossary.md)                                                | Precise technical definitions of every Stellar, Soroban and Stellar Agent Guard term used across this project — Soroban Auth Context, SAC, Stroop, Rolling Window, DMS, Diagnostic Event, Pre-flight Simulation, Pinned Bytecode, Footprint and more — with an alphabetical index, cross-references, and links to official Stellar documentation.     |
+| [**Registry Backups vs. On-Chain State**](./docs/guides/registry-backups.md)      | What the fleet tab's "Restore previous registry" undo does and does not hold: the included/excluded data, both network-scoping layers and which one actually fires, the restore conflicts a merge resolves silently (including a rename overwritten by the older capture), and what a backup therefore is not. Linked from the cleanup notice itself. |
+| [**Accessibility**](./docs/guides/accessibility.md)                               | The accessibility expectations for the console: WCAG 2.1 AA, axe-core audits, keyboard and focus rules, live-region announcements, contrast and reduced motion, table semantics, and accessible empty states.                                                                                                                                         |
+| [**Keyboard & Screen-Reader Guide**](./docs/guides/keyboard-and-screen-reader.md) | What an operator can do from the keyboard and a screen reader today: shortcuts, dialogs, tables, the telemetry chart and time range, and the guide's own honesty checks.                                                                                                                                                                              |
 
 ## Architecture
 
@@ -213,7 +206,7 @@ Stellar Agent Guard operates across three dedicated repositories:
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                      Operator (Browser / Freighter)                     │
+│                      Operator (Browser / Wallet)                        │
 │                                     │                                   │
 │                                     ▼                                   │
 │              stellar-agent-guard-dashboard (Next.js / UI)               │
@@ -237,11 +230,11 @@ Stellar Agent Guard operates across three dedicated repositories:
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-| Repository                                                                                                     | Role                                                                                                | Documentation                                                                            |
-| -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| [**stellar-agent-guard-contracts**](https://github.com/aigbagbobila/stellar-agent-guard-contracts)             | Soroban smart contracts implementing Custom Account Abstraction and spending policy firewall        | [GitBook Docs](https://soroban-cost-estimator.gitbook.io/stellar-agent-guard-contracts/) |
-| [**stellar-agent-guard-sdk**](https://github.com/aigbagbobila/stellar-agent-guard-sdk)                         | TypeScript SDK for pre-flight interception, simulation pricing, and AI agent framework integration  | [GitHub](https://github.com/aigbagbobila/stellar-agent-guard-sdk)                        |
-| [**stellar-agent-guard-dashboard**](https://github.com/aigbagbobila/stellar-agent-guard-dashboard) (this repo) | Client-side operator dashboard for policy deployment, inspection, and emergency panic-button freeze | [GitHub](https://github.com/aigbagbobila/stellar-agent-guard-dashboard)                  |
+| Repository                                                                                                            | Role                                                                                                | Documentation                                                                            |
+| --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [**stellar-agent-guard-contracts**](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts)             | Soroban smart contracts implementing Custom Account Abstraction and spending policy firewall        | [GitBook Docs](https://soroban-cost-estimator.gitbook.io/stellar-agent-guard-contracts/) |
+| [**stellar-agent-guard-sdk**](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk)                         | TypeScript SDK for pre-flight interception, simulation pricing, and AI agent framework integration  | [GitHub](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk)                 |
+| [**stellar-agent-guard-dashboard**](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-dashboard) (this repo) | Client-side operator dashboard for policy deployment, inspection, and emergency panic-button freeze | [GitHub](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-dashboard)           |
 
 The dashboard's own internal contract — data flow, the derived-vs-stored state model, the complete write surface and the trust model — is normative in [`SPEC.md`](./SPEC.md).
 
@@ -267,7 +260,7 @@ Full proof artifact recorded in [`tests/fixtures/phase3-proof.json`](./tests/fix
 
 ## Honest limitations
 
-- **Freighter wallet dependency**: Operator write actions require an active Freighter browser extension connected to Stellar Testnet; no programmatic secret keys are held or supported.
+- **Browser wallet dependency**: Operator write actions require a supported browser wallet (Freighter, Albedo or xBull) connected to Stellar Testnet; no programmatic secret keys are held or supported. Reads and telemetry work without a wallet in observer mode.
 - **Client-side static deployment**: Designed as a pure client-side application (compatible with Vercel or any static host); does not maintain a persistent server database.
 - **Enforcement boundary for arbitrary calls**: Full amount/recipient limits apply natively to SAC token transfers. Arbitrary Soroban contract calls are gated by protocol/function allowlists, active execution window, pause, and dead-man switches; fine-grained amount controls for non-SAC calls are tracked as v2.
 
@@ -309,7 +302,7 @@ The **About** description and the topic list are repository settings, not files 
 
 ## Contact
 
-- GitHub issues: <https://github.com/aigbagbobila/stellar-agent-guard-dashboard/issues>
+- GitHub issues: <https://github.com/Stellar-Agent-Guard/stellar-agent-guard-dashboard/issues>
 - Maintainer (GitHub): [@aigbagbobila](https://github.com/aigbagbobila)
 - Dashboard security disclosures: see this repository's [SECURITY.md](SECURITY.md).
 - Contract and protocol security disclosures: see the [contracts SECURITY.md](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/SECURITY.md).
@@ -324,8 +317,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for details on coding standards, PR proce
 project structure — including the strict one-commit-per-logical-unit rule.
 
 Looking for something to work on? The
-[issue backlog](https://github.com/aigbagbobila/stellar-agent-guard-dashboard/issues)
+[issue backlog](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-dashboard/issues)
 holds scoped issues with Summary / Acceptance Criteria / Tech Stack — good first tasks for
 the Drips Stellar Wave contributor sprints.
 
-![Contributors](https://contrib.rocks/image?repo=aigbagbobila/stellar-agent-guard-dashboard)
+![Contributors](https://contrib.rocks/image?repo=Stellar-Agent-Guard/stellar-agent-guard-dashboard)
