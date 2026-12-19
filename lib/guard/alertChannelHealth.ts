@@ -235,8 +235,53 @@ function webhookChannelHealth(input: AlertChannelHealthInput): AlertChannelHealt
  * Build an independent per-channel readiness, failure, and recovery summary
  * for browser notifications, audio chimes, and webhook dispatch (#499).
  */
+const alertChannelHealthCache = new Map<string, AlertChannelHealthItem[]>();
+let alertChannelHealthCacheStats = { hits: 0, misses: 0 };
+
+function alertChannelHealthCacheKey(input: AlertChannelHealthInput): string {
+  return JSON.stringify({
+    desktopEnabled: input.desktopEnabled,
+    permission: input.permission,
+    lastDelivery: input.lastDelivery,
+    audioEnabled: input.audioEnabled,
+    lastPlay: input.lastPlay,
+    webhookSettings: input.webhookSettings,
+    network: input.network,
+    lastWebhookDispatch: input.lastWebhookDispatch,
+  });
+}
+
+export function resetAlertChannelHealthCacheForTest(): void {
+  alertChannelHealthCache.clear();
+  alertChannelHealthCacheStats = { hits: 0, misses: 0 };
+}
+
+export function alertChannelHealthCacheStatsForTest(): { hits: number; misses: number } {
+  return { ...alertChannelHealthCacheStats };
+}
+
 export function buildAlertChannelHealthView(
   input: AlertChannelHealthInput,
 ): AlertChannelHealthItem[] {
-  return [browserChannelHealth(input), audioChannelHealth(input), webhookChannelHealth(input)];
+  const key = alertChannelHealthCacheKey(input);
+  const cached = alertChannelHealthCache.get(key);
+  if (cached) {
+    alertChannelHealthCacheStats.hits += 1;
+    return cached.map((item) => ({ ...item }));
+  }
+  const result = [
+    browserChannelHealth(input),
+    audioChannelHealth(input),
+    webhookChannelHealth(input),
+  ];
+  if (alertChannelHealthCache.size >= 64) {
+    const first = alertChannelHealthCache.keys().next().value;
+    if (first !== undefined) alertChannelHealthCache.delete(first);
+  }
+  alertChannelHealthCache.set(
+    key,
+    result.map((item) => ({ ...item })),
+  );
+  alertChannelHealthCacheStats.misses += 1;
+  return result;
 }

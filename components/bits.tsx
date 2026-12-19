@@ -2,7 +2,7 @@
 
 import { usePathname } from "next/navigation";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { ReadResult } from "../lib/guard/chain.ts";
 import { SKELETON_CLASS } from "../lib/guard/statusReadState.ts";
@@ -18,13 +18,16 @@ import {
 import { classifyFailure } from "../lib/guard/recoveryGuidance.ts";
 import { RecoveryGuidanceBlock } from "./RecoveryGuidance.tsx";
 
-export function Tabs() {
+export const Tabs = memo(function Tabs() {
   const pathname = usePathname();
-  const tabs = [
-    { href: "/", label: "Console" },
-    { href: "/fleet", label: "Fleet" },
-    { href: "/configure", label: "Configure" },
-  ];
+  const tabs = useMemo(
+    () => [
+      { href: "/", label: "Console" },
+      { href: "/fleet", label: "Fleet" },
+      { href: "/configure", label: "Configure" },
+    ],
+    [],
+  );
   return (
     <nav className="tabs" aria-label="Primary">
       {tabs.map((tab) => (
@@ -38,7 +41,7 @@ export function Tabs() {
       ))}
     </nav>
   );
-}
+});
 
 /**
  * The enforcement boundary, shown wherever a capability is described.
@@ -352,14 +355,21 @@ export function AddressText({
 }): ReactNode {
   const label = useAddressLabel(address);
   const { masked } = usePrivacy();
-  const truncated = label ? short(address, 4, 4) : short(address);
-  const display = masked
-    ? label
-      ? `${label} (••••••••)`
-      : "••••••••"
-    : label
-      ? `${label} (${truncated})`
-      : truncated;
+  const truncated = useMemo(
+    () => (label ? short(address, 4, 4) : short(address)),
+    [label, address],
+  );
+  const display = useMemo(
+    () =>
+      masked
+        ? label
+          ? `${label} (••••••••)`
+          : "••••••••"
+        : label
+          ? `${label} (${truncated})`
+          : truncated,
+    [masked, label, truncated],
+  );
 
   return (
     <span
@@ -478,11 +488,16 @@ export interface AmountDisplayProps extends FormatStroopsOptions {
 export function AmountDisplay({ stroops, symbol, decimals }: AmountDisplayProps) {
   const [showRaw, setShowRaw] = useState(false);
   const { masked } = usePrivacy();
-  const human = formatStroopsWithUnit(stroops, {
-    ...(symbol !== undefined ? { symbol } : {}),
-    ...(decimals !== undefined ? { decimals } : {}),
-  });
-  const raw = formatRawStroops(stroops);
+  const human = useMemo(
+    () =>
+      formatStroopsWithUnit(stroops, {
+        ...(symbol !== undefined ? { symbol } : {}),
+        ...(decimals !== undefined ? { decimals } : {}),
+      }),
+    [stroops, symbol, decimals],
+  );
+  const raw = useMemo(() => formatRawStroops(stroops), [stroops]);
+  const toggleRaw = useCallback(() => setShowRaw((v) => !v), []);
 
   if (masked) {
     const unit = symbol ?? "XLM";
@@ -501,7 +516,7 @@ export function AmountDisplay({ stroops, symbol, decimals }: AmountDisplayProps)
     <button
       type="button"
       className="mono"
-      onClick={() => setShowRaw((v) => !v)}
+      onClick={toggleRaw}
       aria-label={
         showRaw ? `Raw amount: ${raw}` : `Amount: ${human}. Activate to show raw stroops.`
       }

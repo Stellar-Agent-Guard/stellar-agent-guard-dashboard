@@ -392,16 +392,28 @@ export function TelemetryAlerts() {
   const desktopState = desktopEffective(settings.desktop, permission, lastDelivery);
   const audioState = audioEffective(settings.audio, lastPlay);
   const armed = alertsArmed(settings);
-  const channelHealth = buildAlertChannelHealthView({
-    desktopEnabled: settings.desktop,
-    permission,
-    lastDelivery,
-    audioEnabled: settings.audio,
-    lastPlay,
-    webhookSettings,
-    network: NETWORK.name,
-    lastWebhookDispatch,
-  });
+  const channelHealth = useMemo(
+    () =>
+      buildAlertChannelHealthView({
+        desktopEnabled: settings.desktop,
+        permission,
+        lastDelivery,
+        audioEnabled: settings.audio,
+        lastPlay,
+        webhookSettings,
+        network: NETWORK.name,
+        lastWebhookDispatch,
+      }),
+    [
+      settings.desktop,
+      permission,
+      lastDelivery,
+      settings.audio,
+      lastPlay,
+      webhookSettings,
+      lastWebhookDispatch,
+    ],
+  );
 
   return (
     <div
