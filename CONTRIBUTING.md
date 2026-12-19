@@ -107,6 +107,43 @@ defined once for this org in the
 [`stellar-agent-guard-sdk` CONTRIBUTING.md](https://github.com/aigbagbobila/stellar-agent-guard-sdk/blob/main/CONTRIBUTING.md).
 Read that first; this page only adds what is specific to the dashboard.
 
+## Contributor workflow
+
+Use this flow for every change. It keeps a PR reviewable and keeps the required `ci` check honest:
+
+1. **Pick the issue and confirm it is unclaimed.** Comment on the issue and wait for a
+   maintainer to assign it. Read its acceptance criteria and linked files before starting.
+2. **Branch from current `main`.** Fetch `origin/main` first and create a short, descriptive
+   branch such as `feat/…`, `fix/…`, `docs/…`, `security/…` or `perf/…`. Do not build on an
+   old branch or force-push over review history.
+3. **Keep the change scoped to the issue.** Make the smallest complete change that satisfies the
+   acceptance criteria. Do not rename or remove unrelated APIs, and do not mix drive-by refactors
+   into the PR. Related issues assigned to one contributor may share one PR when the changes are
+   independent and each issue has its own `Closes #N` line in the PR body (one line per issue).
+4. **Run the focused checks while working, then the gates.** At minimum run the unit test file for
+   the module you changed and `npm run typecheck`. Before pushing, run the full local gates from
+   [Local gates before pushing](#local-gates-before-pushing): typecheck, lint, format check, unit
+   tests, build, doc checks and any doc-script check affected by your change. For security changes,
+   add abuse-case tests and a threat-model note to the PR description. For performance changes,
+   include the hot path you profiled and note the before/after behaviour.
+5. **Commit with conventional messages.** Use `feat(scope): …`, `fix(scope): …`, `docs(scope): …`,
+   `security(scope): …` or `perf(scope): …`, one logical unit per commit, and mention the issue in
+   the body when useful. Follow the shared commit and label conventions above.
+6. **Open the PR from your fork to `main`.** List every issue the PR resolves with a closing
+   keyword on its own line (`Closes #123`) so GitHub closes the issues on merge. Keep the branch
+   mergeable: update it by merging `origin/main` in, resolve conflicts by keeping both sets of
+   behaviour where they are compatible, and re-run the focused checks afterwards. Never commit
+   secrets, `.env.phase3`, generated build output or local test artifacts.
+7. **Watch the required checks and review.** The `ci` workflow and its Playwright suites must pass;
+   fix failures rather than bypassing assertions. Request review from a maintainer and answer
+   review comments on the same branch. After merge, delete the branch.
+
+For work that touches a new read panel, follow
+[`docs/guides/adding-a-read-panel.md`](./docs/guides/adding-a-read-panel.md). For fixture changes,
+follow [`docs/operations/test-fixtures.md`](./docs/operations/test-fixtures.md). Keep docs true to
+code in the same PR: README claims update `docs/readme-claims.md`, and state-model changes update
+`SPEC.md` §8.
+
 ## Local gates before pushing
 
 ```bash

@@ -220,6 +220,7 @@ harness in `tests/unit/domHarness.ts`) for at least:
 | Stale response after a switch | a response held open for guard A and released after switching to B is never painted (no sleeps to race) | `tests/unit/identityRace.test.ts` + `tests/helpers/identityRace.ts` |
 | Retry                         | retry re-runs only that read, shows `Retrying…`, and recovers or fails again with the button back       | `tests/unit/retryableRead.test.ts`, `panelRetry.test.ts`            |
 | Timeout                       | a hung read fails with a named error rather than staying pending forever                                | `tests/unit/timeout.test.ts`                                        |
+| Contract                      | this page's obligations and cited symbols still match the code                                          | `tests/unit/readPanelContract.test.ts`                              |
 
 Pure decisions (phase, text, freshness labels) belong in `lib/guard/*.ts` so they are testable
 without a DOM; the component stays a thin renderer over them. If the panel adds a browser flow,
@@ -228,6 +229,41 @@ extend the Playwright suites in `tests/e2e` (they run against a mocked chain).
 `tests/unit/readPanelContract.test.ts` pins this page to the code: it fails when an obligation
 section is removed, or when a file or exported symbol this page cites as the reference no longer
 exists, and it re-asserts the behaviours above against the shared primitives.
+
+### Running the focused checks
+
+Before opening a read-panel PR, run the contract test and the gates it depends on:
+
+```bash
+node --import tsx --test tests/unit/readPanelContract.test.ts
+npm run typecheck
+npm run lint
+npm run check:no-server
+npm run test:docs
+```
+
+When the panel adds a persisted preference or changes what is read from chain, update the
+state-model table in [`SPEC.md` §8](../../SPEC.md#8-state-model--derived-vs-stored) and any
+matching README claim in the same PR.
+
+## 6. Read-only and observer compatibility
+
+A read panel must work for an operator with no wallet connected and must not create a write path
+of its own:
+
+- **Use one read source rule.** Pass `readSourceFor(wallet)` from `lib/guard/observerMode.ts` when a
+  read-only simulation needs a source account. Observer mode falls back to the documented public
+  testnet account; it never asks for a signature or wallet connection.
+- **Never call sign or submit from a read path.** Panels render chain state and request a refresh;
+  writes stay behind the existing write panels and the signer seam.
+- **Respect offline state.** `evaluateOffline()` in `lib/guard/online.ts` disables writes and labels
+  cached data when the browser is offline or the required live read failed. A panel must not paint
+  a cached fixture as current chain data while that notice is active.
+- **Keep diagnostics redacted.** Any error text that reaches the screen goes through
+  `redactDiagnosticText` or the shared `ErrorBlock`, never a raw transport error containing
+  credentials, query tokens or endpoint paths.
+- **No new server code and no new key storage.** `npm run check:no-server` must stay green; if the
+  panel needs a new persisted preference, it is a state-model change and updates `SPEC.md` §8.
 
 ---
 
