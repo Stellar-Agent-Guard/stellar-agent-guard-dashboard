@@ -23,6 +23,12 @@ export const MAX_HEALTH_HISTORY_SAMPLES = 100;
 export const MIN_HEALTH_SAMPLE_COUNT = 5;
 export const MIN_HEALTH_OBSERVATION_MS = 60_000;
 
+/** Hard bounds so a misbehaving caller cannot grow pool state without limit (#791). */
+export const MAX_RPC_POOL_ENDPOINTS = 20;
+export const MAX_RPC_CURSORS = 64;
+export const MAX_RPC_LISTENERS = 64;
+export const MAX_CURSOR_KEY_LENGTH = 2048;
+
 export type EndpointHealthFailureKind = "timeout" | "malformed" | "unavailable" | "network";
 
 export interface EndpointHealthSample {
@@ -185,9 +191,20 @@ export class RpcPool {
     networkOrOptions?: string | { maxConcurrency?: number; network?: string },
     options?: { maxConcurrency?: number },
   ) {
-    this.primaryUrl = primaryUrl;
-    this.fallbackUrls = fallbackUrls;
-    this.currentUrl = primaryUrl;
+    this.primaryUrl = primaryUrl.trim();
+    // Bound and de-duplicate the failover list; the primary is never repeated
+    // as its own fallback, and an oversized configuration is clamped to the cap.
+    const seen = new Set<string>([this.primaryUrl]);
+    const boundedFallbacks: string[] = [];
+    for (const candidate of fallbackUrls) {
+      const url = typeof candidate === "string" ? candidate.trim() : "";
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      boundedFallbacks.push(url);
+      if (boundedFallbacks.length >= MAX_RPC_POOL_ENDPOINTS - 1) break;
+    }
+    this.fallbackUrls = boundedFallbacks;
+    this.currentUrl = this.primaryUrl;
     if (typeof networkOrOptions === "string") {
       this.currentNetwork = networkOrOptions;
       if (options?.maxConcurrency) {
@@ -213,10 +230,27 @@ export class RpcPool {
 
   /**
    * Associate a cursor with a specific endpoint or network context.
+   *
+   * The cursor map is a bounded LRU (#791): arbitrary endpoint/network keys
+   * cannot grow it without limit, overlong keys are ignored, and writing an
+   * existing key refreshes its recency instead of changing its size.
    */
   setCursor(cursor: string | null, endpointOrNetwork?: string): void {
-    const key = endpointOrNetwork ?? this.currentUrl;
+    const rawKey = endpointOrNetwork ?? this.currentUrl;
+    const key = typeof rawKey === "string" ? rawKey.trim() : "";
+    if (key === "" || key.length > MAX_CURSOR_KEY_LENGTH) return;
+    if (this.cursors.has(key)) {
+      this.cursors.delete(key);
+    } else if (this.cursors.size >= MAX_RPC_CURSORS) {
+      const oldest = this.cursors.keys().next().value;
+      if (oldest !== undefined) this.cursors.delete(oldest);
+    }
     this.cursors.set(key, cursor);
+  }
+
+  /** Number of tracked cursor entries (bounded by MAX_RPC_CURSORS). */
+  get cursorCount(): number {
+    return this.cursors.size;
   }
 
   /**
@@ -302,14 +336,26 @@ export class RpcPool {
   }
 
   onEndpointChange(listener: (newUrl: string, oldUrl: string) => void): () => void {
-    this.endpointListeners.push(listener);
+    // Registering the same listener twice does not stack duplicate callbacks,
+    // and the listener set is capped so repeated subscriptions stay bounded.
+    if (
+      !this.endpointListeners.includes(listener) &&
+      this.endpointListeners.length < MAX_RPC_LISTENERS
+    ) {
+      this.endpointListeners.push(listener);
+    }
     return () => {
       this.endpointListeners = this.endpointListeners.filter((l) => l !== listener);
     };
   }
 
   onNetworkChange(listener: (newNetwork: string, oldNetwork: string) => void): () => void {
-    this.networkListeners.push(listener);
+    if (
+      !this.networkListeners.includes(listener) &&
+      this.networkListeners.length < MAX_RPC_LISTENERS
+    ) {
+      this.networkListeners.push(listener);
+    }
     return () => {
       this.networkListeners = this.networkListeners.filter((l) => l !== listener);
     };

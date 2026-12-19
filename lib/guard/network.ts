@@ -48,11 +48,173 @@ export const TESTNET = {
  * These are public endpoints, never secrets, which is why they are the only thing
  * in this file that a build may override.
  */
-export const NETWORK = {
-  name: process.env.NEXT_PUBLIC_NETWORK_NAME ?? TESTNET.name,
-  rpcUrl: process.env.NEXT_PUBLIC_RPC_URL ?? TESTNET.rpcUrl,
-  passphrase: process.env.NEXT_PUBLIC_NETWORK_PASSPHRASE ?? TESTNET.passphrase,
-} as const;
+export interface NetworkConfig {
+  name: string;
+  rpcUrl: string;
+  passphrase: string;
+}
+
+type KnownNetworkKind = "testnet" | "mainnet" | "futurenet" | "standalone";
+
+const MAINNET_PASSPHRASE = "Public Global Stellar Network ; September 2015";
+const FUTURENET_PASSPHRASE = "Test SDF Future Network ; October 2022";
+const SECRET_ENDPOINT_QUERY_RE =
+  /(?:^|[_-])(token|secret|key|apikey|api_key|auth|password|passwd|pwd|sig|signature|bearer|credential|private_key|jwt|session|hmac|access_token|refresh_token|client_secret)(?:$|[_-])/i;
+
+function isLoopbackHostname(hostname: string): boolean {
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "[::1]" ||
+    hostname === "::1"
+  );
+}
+
+function passphraseKind(passphrase: string): KnownNetworkKind | null {
+  if (passphrase === TESTNET.passphrase) return "testnet";
+  if (passphrase === MAINNET_PASSPHRASE) return "mainnet";
+  if (passphrase === FUTURENET_PASSPHRASE) return "futurenet";
+  if (/standalone|local/i.test(passphrase)) return "standalone";
+  return null;
+}
+
+function networkNameKind(name: string): KnownNetworkKind | null {
+  const normalized = name.trim().toLowerCase();
+  if (normalized === "testnet" || normalized === "test") return "testnet";
+  if (normalized === "mainnet" || normalized === "public" || normalized === "pubnet") {
+    return "mainnet";
+  }
+  if (normalized === "futurenet") return "futurenet";
+  if (normalized === "standalone" || normalized === "local" || normalized === "localnet") {
+    return "standalone";
+  }
+  return null;
+}
+
+function endpointHostKind(hostname: string): KnownNetworkKind | null {
+  const host = hostname.toLowerCase();
+  if (isLoopbackHostname(host)) return "standalone";
+  if (host.includes("testnet")) return "testnet";
+  if (host.includes("futurenet")) return "futurenet";
+  if (
+    host === "soroban.stellar.org" ||
+    host === "horizon.stellar.org" ||
+    host.includes("mainnet") ||
+    host.includes("pubnet")
+  ) {
+    return "mainnet";
+  }
+  return null;
+}
+
+/**
+ * Validate a network configuration and refuse mixed networks (#790).
+ *
+ * Returns `null` when valid or a short, secret-free reason when not. The
+ * dashboard talks to one network at a time: an RPC endpoint, network name and
+ * network passphrase must agree, because a transaction or signature built for
+ * one network cannot be authorized on another. Endpoint URLs must be https (or
+ * plain http on loopback for the local sandbox), carry no userinfo, and carry
+ * no secret-bearing query parameters.
+ */
+export function networkConfigProblem(config: NetworkConfig): string | null {
+  const name = typeof config.name === "string" ? config.name.trim() : "";
+  if (name === "") return "The network name is empty.";
+  if (name.length > 64 || /[\u0000-\u001f\u007f]/.test(name)) {
+    return "The network name contains control characters or is too long.";
+  }
+
+  const passphrase = typeof config.passphrase === "string" ? config.passphrase.trim() : "";
+  if (passphrase === "") return "The network passphrase is empty.";
+  if (passphrase.length > 256 || /[\u0000-\u001f\u007f]/.test(passphrase)) {
+    return "The network passphrase contains control characters or is too long.";
+  }
+
+  const rawUrl = typeof config.rpcUrl === "string" ? config.rpcUrl.trim() : "";
+  if (rawUrl === "") return "The RPC endpoint is empty.";
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return "The RPC endpoint is not a valid URL.";
+  }
+  if (
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    /^[^:/?#]+:\/\/([^/?#]*)/.exec(rawUrl)?.[1]?.includes("@")
+  ) {
+    return "The RPC endpoint must not contain a username, password or `@` in the host.";
+  }
+  if (parsed.protocol !== "https:") {
+    if (!(parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname))) {
+      return "The RPC endpoint must use https:// (plain http is only allowed on localhost).";
+    }
+  }
+  for (const [paramName, paramValue] of parsed.searchParams.entries()) {
+    if (SECRET_ENDPOINT_QUERY_RE.test(paramName) || /^S[A-Z0-9]{55}$/.test(paramValue.trim())) {
+      return "The RPC endpoint must not carry secret-bearing query parameters.";
+    }
+  }
+
+  const nameKind = networkNameKind(name);
+  const passKind = passphraseKind(passphrase);
+  const hostKind = endpointHostKind(parsed.hostname);
+  const kinds = [nameKind, passKind, hostKind].filter(
+    (kind): kind is KnownNetworkKind => kind !== null,
+  );
+  if (new Set(kinds).size > 1) {
+    return "Network configuration mixes networks: the name, passphrase and RPC endpoint must all belong to the same network.";
+  }
+  return null;
+}
+
+/** Alias for callers that expect a `validate*` helper returning `null` when valid. */
+export function validateNetworkConfig(config: NetworkConfig): string | null {
+  return networkConfigProblem(config);
+}
+
+/** Throwing form of `networkConfigProblem` for startup and write-boundary checks. */
+export function assertNetworkConfig(config: NetworkConfig): NetworkConfig {
+  const problem = networkConfigProblem(config);
+  if (problem) throw new Error(`Invalid network configuration: ${problem}`);
+  return {
+    name: config.name.trim(),
+    rpcUrl: config.rpcUrl.trim(),
+    passphrase: config.passphrase.trim(),
+  };
+}
+
+/** Resolve optional overrides against testnet defaults and validate the result. */
+export function resolveNetworkConfig(
+  overrides: { [K in keyof NetworkConfig]?: string | undefined } = {},
+): NetworkConfig {
+  const config: NetworkConfig = {
+    name: overrides.name ?? TESTNET.name,
+    rpcUrl: overrides.rpcUrl ?? TESTNET.rpcUrl,
+    passphrase: overrides.passphrase ?? TESTNET.passphrase,
+  };
+  return assertNetworkConfig(config);
+}
+
+function envOverride(value: string | undefined): string | undefined {
+  return value !== undefined && value.trim() !== "" ? value : undefined;
+}
+
+/**
+ * The network this build talks to, validated at module load.
+ *
+ * Defaults to public testnet. `scripts/start-local-sandbox.sh` points a
+ * development build at a local standalone node instead, through the three
+ * `NEXT_PUBLIC_*` values it writes into `.env.local`. The passphrase has to move
+ * together with the RPC URL — a signature produced for one network cannot
+ * authorize on another, so a mixed configuration is rejected here (#790)
+ * instead of being used silently.
+ */
+export const NETWORK: Readonly<NetworkConfig> = resolveNetworkConfig({
+  name: envOverride(process.env.NEXT_PUBLIC_NETWORK_NAME),
+  rpcUrl: envOverride(process.env.NEXT_PUBLIC_RPC_URL),
+  passphrase: envOverride(process.env.NEXT_PUBLIC_NETWORK_PASSPHRASE),
+});
 
 /**
  * Phase 1's instance on public testnet: where the pinned artifact is published,
