@@ -43,6 +43,16 @@ export function isStellarSecretKey(value: string): boolean {
 }
 
 /**
+ * Remove C0/C1 control characters and invisible format characters (bidi
+ * overrides, zero-width joiners, BOM) from a single-line address value (#779).
+ * These characters are never part of a Stellar address and can split a secret
+ * seed so a naive pattern misses it or make one address display as another.
+ */
+export function stripControlCharacters(value: string): string {
+  return value.replace(/[\p{Cc}\p{Cf}]/gu, "");
+}
+
+/**
  * Find a secret-shaped token anywhere in pasted text.
  *
  * A paste like "key: SA…", a JSON keypair dump or a newline-separated list
@@ -63,7 +73,14 @@ export function findSecretKeyInText(text: string): string | null {
  * *contains* a secret seed comes back empty — there is no partial keep.
  */
 export function sanitizeAddressInput(value: string): string {
-  return findSecretKeyInText(value) === null ? value : "";
+  // Screen the raw value first (so a seed separated by whitespace is still a
+  // tainted value), then normalize invisible/control characters *before* the
+  // second screen, so a seed split by a zero-width joiner or wrapped in bidi
+  // controls cannot slip through. Clean values without such characters are
+  // untouched.
+  if (findSecretKeyInText(value) !== null) return "";
+  const cleaned = stripControlCharacters(value);
+  return findSecretKeyInText(cleaned) === null ? cleaned : "";
 }
 
 const LABEL_CHARACTER_NAMES = new Map<number, string>([
@@ -135,25 +152,37 @@ export function validateLabel(value: string): { ok: true } | { ok: false; error:
 export function redactDiagnostics(text: string): string {
   if (!text) return text;
   let result = text;
-  // 1. Redact Stellar secret keys (S followed by uppercase alphanumeric characters, standard 56 chars or test sentinels)
-  result = result.replace(/(^|[^A-Za-z0-9])(S[A-Z0-9]{50,60})(?![A-Za-z0-9])/g, "$1[REDACTED]");
-
-  // 2. Redact credential-like URL basic auth credentials: https://user:pass@host -> https://user:[REDACTED]@host
-  result = result.replace(/(https?:\/\/[^\/\s:@]+):[^\/\s:@]+@/g, "$1:[REDACTED]@");
-
-  // 3. Redact credential-like URL query parameters (token, api_key, apikey, secret, password, auth, bearer, key)
+  // 1. Redact Stellar secret keys (S followed by uppercase alphanumeric characters, standard 56 chars or test sentinels).
+  // Also catch seeds split by invisible format characters, which would otherwise
+  // pass the pattern and leak on copy (#779).
   result = result.replace(
-    /([?&](?:token|api_key|apikey|secret|password|auth|bearer|key)=)[^&\s#]+/gi,
+    /(^|[^A-Za-z0-9])(S[A-Z0-9\u200B-\u200F\u2060\uFEFF]{50,60})(?![A-Za-z0-9])/g,
     "$1[REDACTED]",
   );
 
-  // 4. Redact Bearer authorization headers/tokens
-  result = result.replace(/(Bearer\s+)[A-Za-z0-9_\-\.]+/gi, "$1[REDACTED]");
+  // 2. Redact credential-like URL userinfo for any URL scheme: scheme://user:pass@host -> scheme://user:[REDACTED]@host
+  result = result.replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+):[^\s/@]+@/gi, "$1:[REDACTED]@");
 
-  // 5. Redact secret-bearing JSON fields
+  // 3. Redact credential-like URL query parameters (expanded to cover OAuth/JWT/signature/session names).
   result = result.replace(
-    /("(?:secretKey|privateKey|password|secret|token|apiKey|api_key)"\s*:\s*")[^"]+(")/gi,
+    /([?&](?:access_token|refresh_token|id_token|client_secret|secret_key|private_key|token|api_key|apikey|secret|password|passwd|pwd|authorization|auth|bearer|key|signature|sig|credential|session|hmac|jwt)=)[^&\s#]+/gi,
+    "$1[REDACTED]",
+  );
+
+  // 4. Redact Bearer/Basic authorization values, including trailing punctuation-safe token characters.
+  result = result.replace(/(Bearer\s+)[A-Za-z0-9_\-\.~+/]+=*/gi, "$1[REDACTED]");
+  result = result.replace(/(Basic\s+)[A-Za-z0-9+/]+=*/gi, "$1[REDACTED]");
+
+  // 5. Redact secret-bearing JSON fields (including snake_case and OAuth names).
+  result = result.replace(
+    /("(?:secretKey|privateKey|secret_key|private_key|password|passwd|secret|token|access_token|refresh_token|apiKey|api_key|client_secret|mnemonic|seedPhrase)"\s*:\s*")[^"]+(")/gi,
     "$1[REDACTED]$2",
+  );
+
+  // 6. Redact common secret-bearing header lines (Authorization: <scheme> <value>).
+  result = result.replace(
+    /((?:^|\n)\s*(?:authorization|x-api-key|x-auth-token)\s*:\s*)[^\r\n]+/gi,
+    "$1[REDACTED]",
   );
 
   return result;

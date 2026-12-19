@@ -56,7 +56,7 @@ function healthOf(overrides: Record<string, unknown> = {}) {
   });
 }
 
-function event(contractId: string, ledger: number | null, blocked: boolean): GuardEvent {
+function event(contractId: string, ledger: number | null, blocked: boolean, tag = ""): GuardEvent {
   return withIdentity({
     kind: "auth_checked",
     topic: GUARD_EVENT_TOPICS.authChecked,
@@ -64,7 +64,7 @@ function event(contractId: string, ledger: number | null, blocked: boolean): Gua
     contractId,
     ledger,
     ledgerClosedAt: new Date().toISOString(),
-    transactionHash: blocked ? null : `tx-${contractId.slice(0, 4)}`,
+    transactionHash: blocked ? null : `tx-${contractId.slice(0, 4)}${tag}`,
     decision: {
       result: blocked ? "blocked" : "allowed",
       reason: blocked ? "per_tx_cap_exceeded" : null,
@@ -1277,5 +1277,46 @@ test("a filtered-out table links what the feed held before the filter was applie
   } finally {
     await rendered.unmount();
     window.history.replaceState(null, "", "/");
+  }
+});
+
+// ── High-throughput virtualization (#19) ───────────────────────────────────
+
+test("a high-throughput feed mounts only the visible window while counts and exports use all rows", async () => {
+  const many = Array.from({ length: 120 }, (_, index) =>
+    event(GUARD_A, 100 + index, index % 5 === 0, `-${index}`),
+  );
+  const rendered = await renderFeed({}, {}, many);
+  try {
+    const table = rendered.container.querySelector<HTMLTableElement>("table.events");
+    assert.ok(table, "the feed table renders");
+    assert.equal(table.getAttribute("data-total-rows"), "120");
+    assert.equal(table.getAttribute("data-virtualized"), "true");
+
+    const dataRows = Array.from(
+      rendered.container.querySelectorAll<HTMLTableRowElement>(
+        "table.events tbody tr:not(.virtual-spacer)",
+      ),
+    );
+    const spacers = rendered.container.querySelectorAll("table.events tbody tr.virtual-spacer");
+    assert.ok(dataRows.length > 0, "some rows are mounted");
+    assert.ok(dataRows.length < 120, "not every row is mounted");
+    assert.ok(spacers.length >= 1, "spacers preserve the scroll height");
+    assert.equal(
+      rendered.container.querySelector("table.events tbody")?.getAttribute("data-visible-rows"),
+      String(dataRows.length),
+    );
+
+    const notice = rendered.container.querySelector("[data-testid=feed-virtualized-note]");
+    assert.ok(notice, "the windowing is disclosed to the operator");
+    assert.match(notice.textContent ?? "", /of 120/);
+
+    assert.match(
+      rendered.container.textContent ?? "",
+      /120 of 120 event\(s\) in scope/,
+      "the export preview still counts every matching event, not the mounted slice",
+    );
+  } finally {
+    await rendered.unmount();
   }
 });

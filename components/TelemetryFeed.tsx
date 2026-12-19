@@ -1,6 +1,14 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { describeGuardEvent, explainReason, GUARD_EVENT_TOPICS } from "stellar-agent-guard-sdk";
 import type { GuardEvent } from "stellar-agent-guard-sdk";
 import {
@@ -76,6 +84,12 @@ import {
   type VerdictFilter,
 } from "../lib/guard/telemetryExport.ts";
 import { severityFor } from "../lib/guard/feedSeverity.ts";
+import {
+  FALLBACK_VIEWPORT_HEIGHT,
+  VIRTUAL_OVERSCAN_ROWS,
+  computeVirtualWindow,
+  feedRowHeight,
+} from "../lib/guard/feedVirtualization.ts";
 import {
   describeUnknownFields,
   provenanceForEvent,
@@ -357,6 +371,108 @@ export function TelemetryFeed() {
     ? byFilter.filter((event) => eventMarks.markFor(event)?.bookmarked === true)
     : byFilter;
   const filterActive = isFilterActive(filter) || selectedGuards.size > 0 || bookmarkedOnly;
+
+  /*
+   * Windowing for high-throughput feeds (issue #19). Small feeds stay fully
+   * mounted; above `VIRTUALIZE_ROW_THRESHOLD` only the viewport rows plus an
+   * overscan margin render. Counts, exports, bookmarks and blocked-event batching
+   * keep reading `rows`/`events`, never the mounted slice.
+   */
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const pendingAnchorRef = useRef<string | null>(null);
+  const [viewport, setViewport] = useState({
+    scrollTop: 0,
+    height: FALLBACK_VIEWPORT_HEIGHT,
+  });
+  const rowHeight = feedRowHeight(densityState);
+  const hasRows = rows.length > 0;
+
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    let frame: number | null = null;
+    const measure = () => {
+      const height = scroller.clientHeight;
+      const scrollTop = scroller.scrollTop;
+      setViewport((current) =>
+        current.scrollTop === scrollTop && current.height === (height > 0 ? height : current.height)
+          ? current
+          : { scrollTop, height: height > 0 ? height : current.height },
+      );
+    };
+    measure();
+    const schedule = (callback: () => void): number => {
+      if (typeof requestAnimationFrame === "function") return requestAnimationFrame(callback);
+      return setTimeout(callback, 16) as unknown as number;
+    };
+    const cancel = (handle: number): void => {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(handle);
+      else clearTimeout(handle);
+    };
+    const onScroll = () => {
+      if (frame !== null) return;
+      frame = schedule(() => {
+        frame = null;
+        setViewport((current) =>
+          current.scrollTop === scroller.scrollTop
+            ? current
+            : { ...current, scrollTop: scroller.scrollTop },
+        );
+      });
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(measure);
+      observer.observe(scroller);
+    }
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      observer?.disconnect();
+      if (frame !== null) cancel(frame);
+    };
+  }, [hasRows]);
+
+  const virtual = useMemo(
+    () =>
+      computeVirtualWindow({
+        totalRows: rows.length,
+        scrollTop: viewport.scrollTop,
+        viewportHeight: viewport.height,
+        rowHeight,
+        overscan: VIRTUAL_OVERSCAN_ROWS,
+      }),
+    [rows.length, viewport.scrollTop, viewport.height, rowHeight],
+  );
+  const visibleRows = virtual.virtualized ? rows.slice(virtual.startIndex, virtual.endIndex) : rows;
+
+  useEffect(() => {
+    const anchorId = pendingAnchorRef.current;
+    if (anchorId === null) return;
+    const row = document.getElementById(anchorId);
+    if (!row) return;
+    pendingAnchorRef.current = null;
+    focusRow(row);
+  }, [virtual.startIndex, virtual.endIndex, rows.length]);
+
+  /**
+   * Follow a timeline bookmark to its row. A windowed row that is not mounted
+   * yet is first scrolled into the window by index, then focused once mounted.
+   */
+  function followAnchor(anchorId: string): void {
+    const row = document.getElementById(anchorId);
+    if (row) {
+      focusRow(row);
+      return;
+    }
+    const index = rows.findIndex((event) => rowAnchorId(event.id) === anchorId);
+    const scroller = scrollerRef.current;
+    if (index < 0 || !scroller) return;
+    pendingAnchorRef.current = anchorId;
+    const top = Math.max(0, index * rowHeight - viewport.height / 2);
+    scroller.scrollTop = top;
+    setViewport((current) => ({ ...current, scrollTop: top }));
+  }
 
   /*
     Two counts, because they answer different questions and conflating them is how
@@ -1143,11 +1259,23 @@ export function TelemetryFeed() {
           <AvailabilityDocLink label="What the feed held before the filter was applied" />
         </p>
       ) : (
-        <div className="scrolly table-stack">
-          <table className={`events stack ${densityState === "compact" ? "compact" : ""}`}>
+        <div className="scrolly table-stack" ref={scrollerRef}>
+          <table
+            className={`events stack ${densityState === "compact" ? "compact" : ""}`}
+            data-total-rows={rows.length}
+            data-virtualized={virtual.virtualized ? "true" : "false"}
+          >
             {feedHead}
-            <tbody>
-              {rows.map((event) => (
+            <tbody data-visible-rows={virtual.visibleCount}>
+              {virtual.virtualized && virtual.topSpacerHeight > 0 && (
+                <tr aria-hidden="true" className="virtual-spacer">
+                  <td
+                    colSpan={7}
+                    style={{ height: virtual.topSpacerHeight, padding: 0, border: 0 }}
+                  />
+                </tr>
+              )}
+              {visibleRows.map((event) => (
                 <TelemetryRow
                   key={event.id}
                   event={event}
@@ -1158,8 +1286,22 @@ export function TelemetryFeed() {
                   onBookmark={onToggleBookmark}
                 />
               ))}
+              {virtual.virtualized && virtual.bottomSpacerHeight > 0 && (
+                <tr aria-hidden="true" className="virtual-spacer">
+                  <td
+                    colSpan={7}
+                    style={{ height: virtual.bottomSpacerHeight, padding: 0, border: 0 }}
+                  />
+                </tr>
+              )}
             </tbody>
           </table>
+          {virtual.virtualized && (
+            <p className="tiny muted" data-testid="feed-virtualized-note">
+              Showing rows {virtual.startIndex + 1}–{virtual.endIndex} of {rows.length} to keep the
+              feed responsive. Exports, counts and bookmarks still cover every matching event.
+            </p>
+          )}
         </div>
       )}
 
@@ -1185,6 +1327,7 @@ export function TelemetryFeed() {
                 item={item}
                 guardLabel={attributionLabel(item.record.guard, chipSources)}
                 onRemove={onRemoveBookmark}
+                onJump={followAnchor}
               />
             ))}
           </ol>
@@ -1555,10 +1698,12 @@ function TimelineEntry({
   item,
   guardLabel,
   onRemove,
+  onJump,
 }: {
   item: TimelineItem;
   guardLabel: string | null;
   onRemove: (record: BookmarkRecord) => void;
+  onJump: (anchorId: string) => void;
 }) {
   const { record } = item;
   // The instant shown is the one that placed the item, so the wording and the
@@ -1588,7 +1733,10 @@ function TimelineEntry({
         <a
           href={`#${item.anchorId}`}
           data-testid="timeline-source-link"
-          onClick={(event) => jumpToRow(event, item.anchorId)}
+          onClick={(event) => {
+            event.preventDefault();
+            onJump(item.anchorId);
+          }}
         >
           source row
         </a>
@@ -1614,10 +1762,7 @@ function TimelineEntry({
  * focused as well as scrolled: an item that moves the viewport without moving
  * the reader's place in the page leaves them somewhere they did not ask to be.
  */
-function jumpToRow(event: { preventDefault(): void }, anchorId: string): void {
-  event.preventDefault();
-  const row = document.getElementById(anchorId);
-  if (!row) return;
+function focusRow(row: HTMLElement): void {
   row.scrollIntoView({ block: "center" });
   row.focus({ preventScroll: true });
 }
