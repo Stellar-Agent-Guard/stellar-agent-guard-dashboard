@@ -85,30 +85,79 @@ export interface AuthorizationSummary {
  * while the promise is in flight. The full field values are joined in a fixed
  * order, so two contexts match if and only if all four facts do.
  */
+/**
+ * Derived-value caches (#773).
+ *
+ * Contexts are treated as immutable value objects: the panel and pre-signature
+ * check ask for the same context's id, missing fields and summary on each
+ * render/check. WeakMaps keyed by the context avoid re-joining strings and
+ * rebuilding the four summary lines while letting contexts be collected.
+ */
+const FIELD_LABEL_BY_NAME = new Map<AuthorizationField, string>(
+  AUTHORIZATION_FIELDS.map((row) => [row.field, row.label]),
+);
+const ALL_AUTHORIZATION_FIELDS: AuthorizationField[] = AUTHORIZATION_FIELDS.map((row) => row.field);
+const idCache = new WeakMap<AuthorizationContext, string>();
+const missingCache = new WeakMap<AuthorizationContext, AuthorizationField[]>();
+const summaryCache = new WeakMap<AuthorizationContext, AuthorizationSummary>();
+const transactionCache = new WeakMap<
+  Transaction,
+  { passphrase: string; context: AuthorizationContext | null }
+>();
+let summaryLookupStats = { idHits: 0, missingHits: 0, summaryHits: 0, transactionHits: 0 };
+
+/** Reset authorization-summary caches and counters. For tests. */
+export function resetAuthorizationSummaryCachesForTest(): void {
+  summaryLookupStats = { idHits: 0, missingHits: 0, summaryHits: 0, transactionHits: 0 };
+}
+
+/** Cache hit counters. For tests and diagnostics. */
+export function authorizationSummaryLookupStatsForTest(): {
+  idHits: number;
+  missingHits: number;
+  summaryHits: number;
+  transactionHits: number;
+} {
+  return { ...summaryLookupStats };
+}
+
 export function authorizationId(context: AuthorizationContext): string {
-  return [
+  const cached = idCache.get(context);
+  if (cached !== undefined) {
+    summaryLookupStats.idHits += 1;
+    return cached;
+  }
+  const id = [
     "authorization",
     context.operation,
     context.guard,
     context.networkPassphrase,
     context.admin,
   ].join("|");
+  idCache.set(context, id);
+  return id;
 }
 
 /** The fields of a context that carry no value, in display order. */
 export function missingAuthorizationFields(
   context: AuthorizationContext | null | undefined,
 ): AuthorizationField[] {
-  if (!context) return AUTHORIZATION_FIELDS.map((row) => row.field);
-  return AUTHORIZATION_FIELDS.filter((row) => context[row.field].trim() === "").map(
+  if (!context) return [...ALL_AUTHORIZATION_FIELDS];
+  const cached = missingCache.get(context);
+  if (cached) {
+    summaryLookupStats.missingHits += 1;
+    return cached;
+  }
+  const missing = AUTHORIZATION_FIELDS.filter((row) => context[row.field].trim() === "").map(
     (row) => row.field,
   );
+  missingCache.set(context, missing);
+  return missing;
 }
 
 /** The label a refusal uses for one field. */
 export function authorizationFieldLabel(field: AuthorizationField): string {
-  const row = AUTHORIZATION_FIELDS.find((candidate) => candidate.field === field);
-  return row ? row.label : field;
+  return FIELD_LABEL_BY_NAME.get(field) ?? field;
 }
 
 /**
@@ -118,7 +167,12 @@ export function authorizationFieldLabel(field: AuthorizationField): string {
  * of the four facts and call that a summary.
  */
 export function summarizeAuthorizationContext(context: AuthorizationContext): AuthorizationSummary {
-  return {
+  const cached = summaryCache.get(context);
+  if (cached) {
+    summaryLookupStats.summaryHits += 1;
+    return cached;
+  }
+  const summary: AuthorizationSummary = {
     context,
     id: authorizationId(context),
     lines: AUTHORIZATION_FIELDS.map((row) => ({
@@ -127,6 +181,8 @@ export function summarizeAuthorizationContext(context: AuthorizationContext): Au
       value: context[row.field],
     })),
   };
+  summaryCache.set(context, summary);
+  return summary;
 }
 
 /**
@@ -157,6 +213,20 @@ export function abbreviateAddress(value: string): string {
  * is the proof that they are the shape this SDK version emits.
  */
 export function contextFromTransaction(
+  transaction: Transaction,
+  passphrase: string,
+): AuthorizationContext | null {
+  const cached = transactionCache.get(transaction);
+  if (cached && cached.passphrase === passphrase) {
+    summaryLookupStats.transactionHits += 1;
+    return cached.context;
+  }
+  const context = decodeAuthorizationContext(transaction, passphrase);
+  transactionCache.set(transaction, { passphrase, context });
+  return context;
+}
+
+function decodeAuthorizationContext(
   transaction: Transaction,
   passphrase: string,
 ): AuthorizationContext | null {

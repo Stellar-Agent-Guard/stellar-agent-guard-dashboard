@@ -51,6 +51,111 @@ export function createServer(rpcUrl: string = NETWORK.rpcUrl): rpc.Server {
 }
 
 /**
+ * Read-side ledger-key caches (#776).
+ *
+ * `readContractStorage` polls every few seconds and rebuilt the same Address +
+ * XDR ledger keys (and encoded each key to an id) on every poll; the storage
+ * explorer and window reads also rebuilt the persistent-entry key each time.
+ * Ledger keys are immutable values, so the built keys and their hex ids are
+ * cached in small bounded LRUs keyed by guard/contract and data key name.
+ */
+const LEDGER_KEY_CACHE_LIMIT = 32;
+const persistentKeyCacheLimit = 64;
+
+interface StorageKeySet {
+  keys: xdr.LedgerKey[];
+  ids: string[];
+}
+
+let storageKeyCache = new Map<string, StorageKeySet>();
+let persistentKeyCache = new Map<string, xdr.LedgerKey>();
+let chainCacheStats = {
+  storageKeyHits: 0,
+  storageKeyMisses: 0,
+  persistentKeyHits: 0,
+  persistentKeyMisses: 0,
+};
+
+/** Reset read caches and counters. For tests. */
+export function resetChainReadCachesForTest(): void {
+  storageKeyCache = new Map();
+  persistentKeyCache = new Map();
+  chainCacheStats = {
+    storageKeyHits: 0,
+    storageKeyMisses: 0,
+    persistentKeyHits: 0,
+    persistentKeyMisses: 0,
+  };
+}
+
+/** Read-cache hit/miss counters. For tests and diagnostics. */
+export function chainReadCacheStatsForTest(): {
+  storageKeyHits: number;
+  storageKeyMisses: number;
+  persistentKeyHits: number;
+  persistentKeyMisses: number;
+} {
+  return { ...chainCacheStats };
+}
+
+function touchLru<K, V>(cache: Map<K, V>, key: K, value: V, limit: number): void {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > limit) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
+
+/** Built storage keys and their ids for a guard, reused across polls. */
+function cachedStorageKeySet(guard: string): StorageKeySet {
+  const cached = storageKeyCache.get(guard);
+  if (cached) {
+    chainCacheStats.storageKeyHits += 1;
+    touchLru(storageKeyCache, guard, cached, LEDGER_KEY_CACHE_LIMIT);
+    return cached;
+  }
+  chainCacheStats.storageKeyMisses += 1;
+  const scAddress = new Address(guard).toScAddress();
+  const instanceKey = xdr.LedgerKey.contractData(
+    new xdr.LedgerKeyContractData({
+      contract: scAddress,
+      key: xdr.ScVal.scvLedgerKeyContractInstance(),
+      durability: xdr.ContractDataDurability.persistent,
+    }),
+  );
+  const keys = [
+    instanceKey,
+    ...guardStorageLedgerKeys(guard),
+    ...guardedTemporaryLedgerKeys(guard),
+  ];
+  const entry: StorageKeySet = { keys, ids: keys.map((key) => ledgerKeyId(key)) };
+  touchLru(storageKeyCache, guard, entry, LEDGER_KEY_CACHE_LIMIT);
+  return entry;
+}
+
+/** Built persistent-entry ledger key for one contract + data key. */
+function cachedPersistentKey(contractId: string, dataKeyName: string): xdr.LedgerKey {
+  const key = `${contractId}:${dataKeyName}`;
+  const cached = persistentKeyCache.get(key);
+  if (cached) {
+    chainCacheStats.persistentKeyHits += 1;
+    touchLru(persistentKeyCache, key, cached, persistentKeyCacheLimit);
+    return cached;
+  }
+  chainCacheStats.persistentKeyMisses += 1;
+  const ledgerKey = xdr.LedgerKey.contractData(
+    new xdr.LedgerKeyContractData({
+      contract: new Address(contractId).toScAddress(),
+      key: xdr.ScVal.scvVec([xdr.ScVal.scvSymbol(dataKeyName)]),
+      durability: xdr.ContractDataDurability.persistent,
+    }),
+  );
+  touchLru(persistentKeyCache, key, ledgerKey, persistentKeyCacheLimit);
+  return ledgerKey;
+}
+
+/**
  * A read succeeded, or it produced a real error. There is deliberately no third
  * case. A failure may carry a safe diagnostic (issue #347): the operation,
  * endpoint origin, network and time, with signed payloads and credentials
@@ -259,13 +364,7 @@ export async function readPersistentEntry<T = unknown>(
 ): Promise<ReadResult<T | null>> {
   try {
     return await withTimeout(async () => {
-      const key = xdr.LedgerKey.contractData(
-        new xdr.LedgerKeyContractData({
-          contract: new Address(contractId).toScAddress(),
-          key: xdr.ScVal.scvVec([xdr.ScVal.scvSymbol(dataKeyName)]),
-          durability: xdr.ContractDataDurability.persistent,
-        }),
-      );
+      const key = cachedPersistentKey(contractId, dataKeyName);
       const response = await server.getLedgerEntries(key);
       const entry = response.entries?.[0] as unknown as
         | {
@@ -311,21 +410,9 @@ export async function readContractStorage(
 ): Promise<ReadResult<StorageEntryView[]>> {
   try {
     return await withTimeout(async () => {
-      const scAddress = new Address(guard).toScAddress();
-      // The contract-instance entry is itself a contract-data key whose ScVal is
-      // `LedgerKey::ContractInstance`; the host stores it under `persistent`.
-      const instanceKey = xdr.LedgerKey.contractData(
-        new xdr.LedgerKeyContractData({
-          contract: scAddress,
-          key: xdr.ScVal.scvLedgerKeyContractInstance(),
-          durability: xdr.ContractDataDurability.persistent,
-        }),
-      );
-      const keys = [
-        instanceKey,
-        ...guardStorageLedgerKeys(guard),
-        ...guardedTemporaryLedgerKeys(guard),
-      ];
+      // Cached per guard: the keys and their hex ids are immutable, so polls
+      // reuse them instead of re-encoding every key on each refresh (#776).
+      const { keys, ids } = cachedStorageKeySet(guard);
 
       const response = await server.getLedgerEntries(...keys);
       const latestLedger = response.latestLedger ?? null;
@@ -338,8 +425,9 @@ export async function readContractStorage(
       }
 
       const views: StorageEntryView[] = [];
-      for (const key of keys) {
-        const id = ledgerKeyId(key);
+      for (let index = 0; index < keys.length; index += 1) {
+        const key = keys[index]!;
+        const id = ids[index]!;
         const found = byKeyId.get(id);
         if (found) {
           views.push(found);
