@@ -6,7 +6,7 @@ This guide covers everything you need to know to create, style, test, and integr
 
 ## Overview
 
-`stellar-agent-guard-dashboard` is an operator console for [`stellar-agent-guard`](https://github.com/aigbagbobila/stellar-agent-guard-contracts). It is a pure client-side Next.js application that holds no private keys and runs no server runtime. Every number displayed in the dashboard is read directly on-chain from Soroban RPC or derived from verified telemetry, and every write is signed by the operator's own wallet in Freighter.
+`stellar-agent-guard-dashboard` is an operator console for [`stellar-agent-guard`](https://github.com/aigbagbobila/stellar-agent-guard-contracts). It is a pure client-side Next.js application that holds no private keys and runs no server runtime. Every number displayed in the dashboard is read directly on-chain from Soroban RPC or derived from verified telemetry, and every write is signed by the operator's own browser wallet (Freighter, Albedo or xBull).
 
 ### What Dashboard Widgets and Panels Are
 
@@ -70,7 +70,7 @@ The dashboard follows a unidirectional, context-driven architecture:
 
 - **Node.js**: `>= 24.0.0` (as declared in [`package.json`](../../package.json) `"engines"`).
 - **npm**: `>= 10.0.0` (or the version bundled with Node 24).
-- **Freighter Wallet**: Browser extension configured for Stellar Testnet for manual verification.
+- **Browser wallet** (Freighter, Albedo or xBull): Configured for Stellar Testnet for manual verification of writes. Reads, telemetry and layout checks need no wallet.
 
 ### Local Development Commands
 
@@ -377,23 +377,24 @@ All styling adheres to the CSS variables in [`app/globals.css`](../../app/global
 
 ### 3. Reusable Components in `components/bits.tsx`
 
-| Component           | Props                                                                     | Description                                                      |
-| :------------------ | :------------------------------------------------------------------------ | :--------------------------------------------------------------- |
-| `<Stat />`          | `label`, `value`, `note?`, `tone?` (`"ok"` \| `"warn"` \| `"danger"`)     | Standard metric card inside a `.grid`.                           |
-| `<Read />`          | `result: ReadResult<T>`, `label: string`, `render: (val: T) => ReactNode` | Strictly renders value or `<ErrorBlock>`.                        |
-| `<ErrorBlock />`    | `title: string`, `detail: string`                                         | Formatted error banner with red accent border.                   |
-| `<AmountDisplay />` | `stroops: bigint \| number \| string`, `symbol?`, `decimals?`             | Accessible toggle button between human-readable and raw stroops. |
-| `<ScopeNotice />`   | `compact?: boolean`                                                       | Standardized enforcement boundary notice.                        |
-| `<OutcomeList />`   | `steps: Array<{ label, result }>`                                         | Transaction progress and outcome log.                            |
-| `short()`           | `(val: string, head = 6, tail = 4)`                                       | Truncates addresses and hashes with ellipsis (`…`).              |
-| `relativeTime()`    | `(iso: string \| null)`                                                   | Converts ISO timestamps to relative `"Xs ago"` / `"Xm ago"`.     |
-| `starLink()`        | `(hash: string)`                                                          | Clickable link to StellarExpert Testnet explorer.                |
+| Component           | Props                                                                     | Description                                                          |
+| :------------------ | :------------------------------------------------------------------------ | :------------------------------------------------------------------- |
+| `<Stat />`          | `label`, `value`, `note?`, `tone?` (`"ok"` \| `"warn"` \| `"danger"`)     | Standard metric card inside a `.grid`.                               |
+| `<Read />`          | `result: ReadResult<T>`, `label: string`, `render: (val: T) => ReactNode` | Strictly renders value or `<ErrorBlock>`.                            |
+| `<ErrorBlock />`    | `title: string`, `detail: string`                                         | Formatted error banner with red accent border.                       |
+| `<EmptyState />`    | `title`, `hint`, `details?`, `action?`, `className?`, `testId?`           | Shared titled empty state with a hint and optional recovery control. |
+| `<AmountDisplay />` | `stroops: bigint \| number \| string`, `symbol?`, `decimals?`             | Accessible toggle button between human-readable and raw stroops.     |
+| `<ScopeNotice />`   | `compact?: boolean`                                                       | Standardized enforcement boundary notice.                            |
+| `<OutcomeList />`   | `steps: Array<{ label, result }>`                                         | Transaction progress and outcome log.                                |
+| `short()`           | `(val: string, head = 6, tail = 4)`                                       | Truncates addresses and hashes with ellipsis (`…`).                  |
+| `relativeTime()`    | `(iso: string \| null)`                                                   | Converts ISO timestamps to relative `"Xs ago"` / `"Xm ago"`.         |
+| `starLink()`        | `(hash: string)`                                                          | Clickable link to StellarExpert Testnet explorer.                    |
 
 ---
 
 ## Accessibility
 
-All components must comply with WCAG 2.1 AA standards. Automated audits (`axe-core`) run in CI via [`tests/unit/a11yAudit.test.ts`](../../tests/unit/a11yAudit.test.ts).
+All components must comply with WCAG 2.1 AA standards. The full expectations — keyboard, focus, announcements, contrast, reduced motion, reflow, tables and empty states — are in [Accessibility Expectations](./accessibility.md). Automated audits (`axe-core`) run in CI via [`tests/unit/a11yAudit.test.ts`](../../tests/unit/a11yAudit.test.ts).
 
 ### 1. Semantic HTML & Labeling
 
@@ -466,6 +467,13 @@ Never rely on color alone to communicate state:
 - Pair `--danger` with `"FROZEN"` or `"blocked"`.
 - Pair `--warn` with `"PAUSED"` or `"expired"`.
 
+### 5. Empty States
+
+Render a genuinely empty data surface with the shared `EmptyState` from `components/bits.tsx`, not a
+new paragraph. Pass a title, a hint and an optional recovery control (for example clear the filter
+or register a guard). Never use an empty state for a failed read — render `ErrorBlock` instead. See
+[Accessibility Expectations — Empty states](./accessibility.md#empty-states).
+
 ---
 
 ## Data and Error Handling Standards
@@ -507,7 +515,7 @@ Every widget must explicitly account for four distinct UI states:
 
 1. **Loading State**: When data is being fetched (`!snapshot && !snapshotError`).
 2. **Error State**: When RPC fails (`snapshotError` or `!result.ok`). Render `<ErrorBlock>`.
-3. **Empty State**: When on-chain data is empty (e.g., zero events recorded, no spend in rolling window, no policy installed). Render a descriptive message.
+3. **Empty State**: When on-chain data is genuinely empty (e.g., zero events recorded, no spend in rolling window, no policy installed). Render the shared `<EmptyState>` with a title, hint and recovery control where one exists.
 4. **Success / Populated State**: When valid on-chain data is present.
 
 ---
