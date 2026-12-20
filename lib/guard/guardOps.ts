@@ -9,7 +9,8 @@
 
 import { Account, Address, Operation, TransactionBuilder, rpc, xdr } from "@stellar/stellar-sdk";
 import { verifyGuardWasm, type GuardStatus, type PolicyConfig } from "stellar-agent-guard-sdk";
-import { NETWORK, PHASE1_ARTIFACT } from "./network.ts";
+import { PHASE1_ARTIFACT } from "./network.ts";
+import { getActiveNetworkConfig } from "./networkSettings.ts";
 import { buildPolicyConfig, type PolicyDraft } from "./policyForm.ts";
 import {
   fetchContractWasm,
@@ -126,7 +127,7 @@ export async function submitOperation(params: {
   label?: string;
   passphrase?: string;
 }): Promise<InvokeResult> {
-  const passphrase = params.passphrase ?? NETWORK.passphrase;
+  const passphrase = params.passphrase ?? getActiveNetworkConfig().passphrase;
   const { server, signer } = params;
   const label = params.label ?? "host_function_operation";
 
@@ -234,7 +235,7 @@ export async function submitOperation(params: {
         operation: label,
         status: "confirmed",
         feeStroops,
-        networkName: NETWORK.name,
+        networkName: getActiveNetworkConfig().name,
         networkPassphrase: passphrase,
       });
       announce(
@@ -257,7 +258,7 @@ export async function submitOperation(params: {
         operation: label,
         status: "failed",
         feeStroops,
-        networkName: NETWORK.name,
+        networkName: getActiveNetworkConfig().name,
         networkPassphrase: passphrase,
       });
       announce("Transaction failed on chain");
@@ -277,7 +278,7 @@ export async function submitOperation(params: {
     operation: label,
     status: "failed",
     feeStroops,
-    networkName: NETWORK.name,
+    networkName: getActiveNetworkConfig().name,
     networkPassphrase: passphrase,
   });
   announce("Transaction failed on chain");
@@ -570,7 +571,7 @@ export async function initializeGuard(params: {
       diagnosticEvents: [],
     };
   }
-  const passphrase = params.passphrase ?? NETWORK.passphrase;
+  const passphrase = params.passphrase ?? getActiveNetworkConfig().passphrase;
   return invokeWithWallet({
     server: params.server,
     contract: params.guard,
@@ -616,7 +617,7 @@ export async function installPolicy(params: {
       contract: params.guard,
       fn: "set_policy",
       admin: params.signer.address,
-      passphrase: params.passphrase ?? NETWORK.passphrase,
+      passphrase: params.passphrase ?? getActiveNetworkConfig().passphrase,
       confirmed: params.authorization,
     }),
   });
@@ -644,7 +645,7 @@ export function freezeGuard(params: {
       contract: params.guard,
       fn: "freeze",
       admin: params.signer.address,
-      passphrase: params.passphrase ?? NETWORK.passphrase,
+      passphrase: params.passphrase ?? getActiveNetworkConfig().passphrase,
       confirmed: params.authorization,
     }),
   });
@@ -741,7 +742,7 @@ export async function simulateFreeze(params: {
   guard: string;
   passphrase?: string;
 }): Promise<FreezeSimulationResult> {
-  const passphrase = params.passphrase ?? NETWORK.passphrase;
+  const passphrase = params.passphrase ?? getActiveNetworkConfig().passphrase;
   const { server, signer } = params;
 
   let account: Account;
@@ -845,7 +846,7 @@ export function unfreezeGuard(params: {
       contract: params.guard,
       fn: "unfreeze",
       admin: params.signer.address,
-      passphrase: params.passphrase ?? NETWORK.passphrase,
+      passphrase: params.passphrase ?? getActiveNetworkConfig().passphrase,
       confirmed: params.authorization,
     }),
   });
@@ -872,7 +873,7 @@ export function revokePolicy(params: {
       contract: params.guard,
       fn: "revoke_policy",
       admin: params.signer.address,
-      passphrase: params.passphrase ?? NETWORK.passphrase,
+      passphrase: params.passphrase ?? getActiveNetworkConfig().passphrase,
       confirmed: params.authorization,
     }),
   });
@@ -907,7 +908,7 @@ export async function rotateAgentKey(params: {
       contract: params.guard,
       fn: "rotate_agent_key",
       admin: params.signer.address,
-      passphrase: params.passphrase ?? NETWORK.passphrase,
+      passphrase: params.passphrase ?? getActiveNetworkConfig().passphrase,
       confirmed: params.authorization,
     }),
   });
