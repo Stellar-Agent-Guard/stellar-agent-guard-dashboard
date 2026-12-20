@@ -139,12 +139,7 @@ function CommandPaletteInnerImpl({
     if (guardSwitchCommands.length === 0 && guardCommands.length === 0) {
       return [...navigationCommands, ...DOC_COMMANDS];
     }
-    return [
-      ...navigationCommands,
-      ...DOC_COMMANDS,
-      ...guardCommands,
-      ...guardSwitchCommands,
-    ];
+    return [...navigationCommands, ...DOC_COMMANDS, ...guardCommands, ...guardSwitchCommands];
   }, [navigationCommands, guardCommands, guardSwitchCommands]);
 
   // Lowercasing and whitespace stripping happen once per command list, not once
