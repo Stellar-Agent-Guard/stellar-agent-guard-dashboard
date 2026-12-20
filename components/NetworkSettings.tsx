@@ -86,13 +86,17 @@ export function NetworkSettings({ probeImpl }: NetworkSettingsProps) {
   }
 
   return (
-    <section className="panel" aria-labelledby="network-settings-title" data-testid="network-settings">
+    <section
+      className="panel"
+      aria-labelledby="network-settings-title"
+      data-testid="network-settings"
+    >
       <h3 id="network-settings-title">RPC endpoint and network preset</h3>
       <p className="tiny muted">
         Presets and custom endpoints change where the console reads. A custom URL is saved only
         after a read-only getNetwork ping that must answer within 2 seconds; saved endpoints are
-        scoped per network in this browser. The build default still comes from the
-        NEXT_PUBLIC_* variables.
+        scoped per network in this browser. The build default still comes from the NEXT_PUBLIC_*
+        variables.
       </p>
 
       <label className="field">
@@ -170,10 +174,5 @@ export function NetworkSettings({ probeImpl }: NetworkSettingsProps) {
  */
 export function NetworkContextHeader() {
   const active = useActiveNetwork();
-  return (
-    <ConfigureNetworkContext
-      networkName={active.config.name}
-      rpcUrl={active.config.rpcUrl}
-    />
-  );
+  return <ConfigureNetworkContext networkName={active.config.name} rpcUrl={active.config.rpcUrl} />;
 }

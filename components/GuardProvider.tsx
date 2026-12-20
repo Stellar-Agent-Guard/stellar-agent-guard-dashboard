@@ -791,10 +791,14 @@ export function GuardProvider({
         // answer is stale, so it neither enables a session nor reports an error.
         if (!sessionGuardRef.current.isCurrent(attempt)) return;
         setWalletNetwork(connection.network.passphrase);
-        const mismatch = detectNetworkMismatch(connection.network.passphrase, activeConfig.passphrase, {
-          targetNetwork: activeConfig.name,
-          walletNetwork: connection.network.name,
-        });
+        const mismatch = detectNetworkMismatch(
+          connection.network.passphrase,
+          activeConfig.passphrase,
+          {
+            targetNetwork: activeConfig.name,
+            walletNetwork: connection.network.name,
+          },
+        );
         if (mismatch) {
           // The session stays unconnected on purpose. A wallet on another
           // network can be *read* with, but a signature it produces is for a

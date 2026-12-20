@@ -861,12 +861,7 @@ export type CustomEndpointProbeResult =
       ok: false;
       error: string;
       failure:
-        | "invalid-url"
-        | "timeout"
-        | "unavailable"
-        | "malformed"
-        | "network"
-        | "mixed-network";
+        "invalid-url" | "timeout" | "unavailable" | "malformed" | "network" | "mixed-network";
     };
 
 /**
@@ -907,4 +902,3 @@ export async function probeCustomEndpoint(
   if (mixed) return { ok: false, error: mixed, failure: "mixed-network" };
   return { ok: true, config, latencyMs: result.latencyMs };
 }
-

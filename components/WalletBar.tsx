@@ -53,11 +53,7 @@ import {
   subscribeWriteInterruption,
   type WritePhase,
 } from "../lib/guard/writeReview.ts";
-import {
-  NETWORK_PRESETS,
-  RPC_HEALTH_CAVEAT,
-  describeRpcHealth,
-} from "../lib/guard/network.ts";
+import { NETWORK_PRESETS, RPC_HEALTH_CAVEAT, describeRpcHealth } from "../lib/guard/network.ts";
 import { useActiveNetwork } from "../lib/guard/useNetworkConfig.ts";
 import {
   probeRpcHealth,

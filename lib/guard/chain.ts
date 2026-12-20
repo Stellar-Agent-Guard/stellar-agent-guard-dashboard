@@ -65,7 +65,8 @@ export function createServer(
   options: CreateServerOptions = {},
 ): rpc.Server {
   const allowHttp =
-    options.allowHttp ?? /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(rpcUrl);
+    options.allowHttp ??
+    /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(rpcUrl);
   const server = new rpc.Server(rpcUrl, allowHttp ? { allowHttp: true } : {});
   if (options.expectedNetwork !== undefined) {
     expectedNetworkByServer.set(server, options.expectedNetwork);

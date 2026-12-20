@@ -56,7 +56,9 @@ export interface NetworkSettingsOptions {
  * a futurenet draft and a testnet draft never share a bucket.
  */
 export function networkScopeKey(network: string): string {
-  const n = String(network ?? "").trim().toLowerCase();
+  const n = String(network ?? "")
+    .trim()
+    .toLowerCase();
   if (n === "test" || n === "testnet") return "testnet";
   if (n === "futurenet") return "futurenet";
   if (n === "standalone" || n === "local" || n === "localnet") return "local";
@@ -85,7 +87,11 @@ function resolveStorage(options?: NetworkSettingsOptions): StorageLike | null {
 function validConfig(value: unknown): NetworkConfig | null {
   if (!value || typeof value !== "object") return null;
   const v = value as Partial<NetworkConfig>;
-  if (typeof v.name !== "string" || typeof v.rpcUrl !== "string" || typeof v.passphrase !== "string") {
+  if (
+    typeof v.name !== "string" ||
+    typeof v.rpcUrl !== "string" ||
+    typeof v.passphrase !== "string"
+  ) {
     return null;
   }
   const config: NetworkConfig = {
@@ -124,10 +130,7 @@ export function saveNetworkSettings(
   const storage = resolveStorage(options);
   if (!storage) return false;
   try {
-    storage.setItem(
-      networkEndpointStorageKey(network),
-      JSON.stringify({ version: 1, ...checked }),
-    );
+    storage.setItem(networkEndpointStorageKey(network), JSON.stringify({ version: 1, ...checked }));
     return true;
   } catch {
     return false;

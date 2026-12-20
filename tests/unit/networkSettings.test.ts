@@ -33,12 +33,7 @@ import {
   selectNetworkPreset,
   subscribeNetworkConfig,
 } from "../../lib/guard/networkSettings.ts";
-import {
-  createServer,
-  expectedNetworkOf,
-  readPolicy,
-  readStatus,
-} from "../../lib/guard/chain.ts";
+import { createServer, expectedNetworkOf, readPolicy, readStatus } from "../../lib/guard/chain.ts";
 import { MockSorobanRpc } from "../mocks/mockRpcServer.ts";
 import { MOCK_GUARD, guardStatusScVal, simSuccess } from "../mocks/sorobanFixtures.ts";
 

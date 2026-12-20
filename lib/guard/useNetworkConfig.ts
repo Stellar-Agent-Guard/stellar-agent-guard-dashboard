@@ -10,9 +10,5 @@ import {
 
 /** The active RPC network selection, hydrated on the client after mount. */
 export function useActiveNetwork(): ActiveNetworkState {
-  return useSyncExternalStore(
-    subscribeNetworkConfig,
-    getActiveNetworkState,
-    getServerNetworkState,
-  );
+  return useSyncExternalStore(subscribeNetworkConfig, getActiveNetworkState, getServerNetworkState);
 }

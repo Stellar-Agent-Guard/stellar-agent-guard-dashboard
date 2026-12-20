@@ -129,10 +129,15 @@ test("a reachable custom endpoint saves under its network and presets can be sel
     assert.equal(getActiveNetworkConfig().rpcUrl, FUTURENET_RPC_URL);
 
     // Switching to the testnet preset swaps the active endpoint and saves the selection.
-    const select = container.querySelector<HTMLSelectElement>('[data-testid="network-preset-select"]');
+    const select = container.querySelector<HTMLSelectElement>(
+      '[data-testid="network-preset-select"]',
+    );
     assert.ok(select);
     await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value")?.set;
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLSelectElement.prototype,
+        "value",
+      )?.set;
       setter?.call(select, "testnet");
       select.dispatchEvent(new window.Event("change", { bubbles: true }));
     });
