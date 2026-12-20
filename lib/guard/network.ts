@@ -25,15 +25,86 @@ import {
 export { DIAGNOSTIC_REDACTED, sanitizeEndpointOrigin, redactDiagnosticText, buildReadDiagnostic };
 export type { ReadDiagnostic } from "../rpc/timeouts.ts";
 
+/** Named RPC endpoint constants: one source for the presets, the build default and the UI. */
+export const TESTNET_RPC_URL = "https://soroban-testnet.stellar.org";
+export const FUTURENET_RPC_URL = "https://rpc-futurenet.stellar.org";
+export const LOCAL_RPC_URL = "http://localhost:8000/soroban/rpc";
+
+export const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
+export const FUTURENET_PASSPHRASE = "Test SDF Future Network ; October 2022";
+export const LOCAL_PASSPHRASE = "Standalone Network ; February 2017";
+
 /**
  * The canonical public Stellar testnet: the defaults, and the network the pinned
  * artifact is published on.
  */
 export const TESTNET = {
   name: "testnet",
-  rpcUrl: "https://soroban-testnet.stellar.org",
-  passphrase: "Test SDF Network ; September 2015",
+  rpcUrl: TESTNET_RPC_URL,
+  passphrase: TESTNET_PASSPHRASE,
 } as const;
+
+export type NetworkPresetId = "testnet" | "futurenet" | "local";
+
+export interface NetworkPreset {
+  id: NetworkPresetId;
+  label: string;
+  name: string;
+  rpcUrl: string;
+  passphrase: string;
+}
+
+/**
+ * RPC endpoint presets. This is the single constants export the configure UI and
+ * WalletBar both read (#21, coordinated with #6): the endpoint URLs are the named
+ * constants above, never repeated literals in components.
+ */
+export const NETWORK_PRESETS: readonly NetworkPreset[] = [
+  {
+    id: "testnet",
+    label: "Stellar Testnet",
+    name: "testnet",
+    rpcUrl: TESTNET_RPC_URL,
+    passphrase: TESTNET_PASSPHRASE,
+  },
+  {
+    id: "futurenet",
+    label: "Stellar Futurenet",
+    name: "futurenet",
+    rpcUrl: FUTURENET_RPC_URL,
+    passphrase: FUTURENET_PASSPHRASE,
+  },
+  {
+    id: "local",
+    label: "Local Sandbox",
+    name: "local",
+    rpcUrl: LOCAL_RPC_URL,
+    passphrase: LOCAL_PASSPHRASE,
+  },
+] as const;
+
+export function networkPresetById(id: string): NetworkPreset | undefined {
+  return NETWORK_PRESETS.find((preset) => preset.id === id);
+}
+
+export function networkPresetForPassphrase(passphrase: string): NetworkPreset | undefined {
+  const kind = passphraseKind(passphrase);
+  return NETWORK_PRESETS.find((preset) =>
+    preset.id === "local" ? kind === "standalone" : kind === preset.id,
+  );
+}
+
+/** Canonical storage/display name for a passphrase (preset name when known). */
+export function canonicalNetworkNameForPassphrase(passphrase: string): string {
+  const preset = networkPresetForPassphrase(passphrase);
+  if (preset) return preset.name;
+  return (
+    resolveNetworkNameFromPassphrase(passphrase)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "custom"
+  );
+}
 
 /**
  * The network this build talks to.
@@ -57,7 +128,6 @@ export interface NetworkConfig {
 type KnownNetworkKind = "testnet" | "mainnet" | "futurenet" | "standalone";
 
 const MAINNET_PASSPHRASE = "Public Global Stellar Network ; September 2015";
-const FUTURENET_PASSPHRASE = "Test SDF Future Network ; October 2022";
 const SECRET_ENDPOINT_QUERY_RE =
   /(?:^|[_-])(token|secret|key|apikey|api_key|auth|password|passwd|pwd|sig|signature|bearer|credential|private_key|jwt|session|hmac|access_token|refresh_token|client_secret)(?:$|[_-])/i;
 
@@ -108,29 +178,13 @@ function endpointHostKind(hostname: string): KnownNetworkKind | null {
 }
 
 /**
- * Validate a network configuration and refuse mixed networks (#790).
- *
- * Returns `null` when valid or a short, secret-free reason when not. The
- * dashboard talks to one network at a time: an RPC endpoint, network name and
- * network passphrase must agree, because a transaction or signature built for
- * one network cannot be authorized on another. Endpoint URLs must be https (or
- * plain http on loopback for the local sandbox), carry no userinfo, and carry
- * no secret-bearing query parameters.
+/**
+ * Validate one RPC endpoint URL without choosing a network: https (or plain http
+ * on loopback for the local sandbox), no userinfo, no secret-bearing query
+ * parameters. Returns `null` when valid or a short, secret-free reason.
  */
-export function networkConfigProblem(config: NetworkConfig): string | null {
-  const name = typeof config.name === "string" ? config.name.trim() : "";
-  if (name === "") return "The network name is empty.";
-  if (name.length > 64 || /[\u0000-\u001f\u007f]/.test(name)) {
-    return "The network name contains control characters or is too long.";
-  }
-
-  const passphrase = typeof config.passphrase === "string" ? config.passphrase.trim() : "";
-  if (passphrase === "") return "The network passphrase is empty.";
-  if (passphrase.length > 256 || /[\u0000-\u001f\u007f]/.test(passphrase)) {
-    return "The network passphrase contains control characters or is too long.";
-  }
-
-  const rawUrl = typeof config.rpcUrl === "string" ? config.rpcUrl.trim() : "";
+export function rpcEndpointProblem(rawUrlInput: string): string | null {
+  const rawUrl = typeof rawUrlInput === "string" ? rawUrlInput.trim() : "";
   if (rawUrl === "") return "The RPC endpoint is empty.";
   let parsed: URL;
   try {
@@ -155,6 +209,35 @@ export function networkConfigProblem(config: NetworkConfig): string | null {
       return "The RPC endpoint must not carry secret-bearing query parameters.";
     }
   }
+  return null;
+}
+
+/**
+ * Validate a network configuration and refuse mixed networks (#790).
+ *
+ * Returns `null` when valid or a short, secret-free reason when not. The
+ * dashboard talks to one network at a time: an RPC endpoint, network name and
+ * network passphrase must agree, because a transaction or signature built for
+ * one network cannot be authorized on another. Endpoint URLs must be https (or
+ * plain http on loopback for the local sandbox), carry no userinfo, and carry
+ * no secret-bearing query parameters.
+ */
+export function networkConfigProblem(config: NetworkConfig): string | null {
+  const name = typeof config.name === "string" ? config.name.trim() : "";
+  if (name === "") return "The network name is empty.";
+  if (name.length > 64 || /[\u0000-\u001f\u007f]/.test(name)) {
+    return "The network name contains control characters or is too long.";
+  }
+
+  const passphrase = typeof config.passphrase === "string" ? config.passphrase.trim() : "";
+  if (passphrase === "") return "The network passphrase is empty.";
+  if (passphrase.length > 256 || /[\u0000-\u001f\u007f]/.test(passphrase)) {
+    return "The network passphrase contains control characters or is too long.";
+  }
+
+  const urlProblem = rpcEndpointProblem(config.rpcUrl);
+  if (urlProblem) return urlProblem;
+  const parsed = new URL(config.rpcUrl.trim());
 
   const nameKind = networkNameKind(name);
   const passKind = passphraseKind(passphrase);
@@ -756,4 +839,66 @@ export async function rehearseEndpointFailover(
     checks,
     summary,
   };
+}
+
+// ── Custom RPC endpoint probe (#21) ─────────────────────────────────────
+
+/** How long a custom endpoint gets to answer the getNetwork ping. */
+export const ENDPOINT_PING_TIMEOUT_MS = 2_000;
+
+export interface CustomEndpointProbeOptions {
+  /** Injected for tests; defaults to the global `fetch`. */
+  fetchImpl?: typeof fetch;
+  /** Injected clock for latency in tests. */
+  now?: () => number;
+  /** Defaults to ENDPOINT_PING_TIMEOUT_MS (2 seconds). */
+  timeoutMs?: number;
+}
+
+export type CustomEndpointProbeResult =
+  | { ok: true; config: NetworkConfig; latencyMs: number }
+  | {
+      ok: false;
+      error: string;
+      failure:
+        "invalid-url" | "timeout" | "unavailable" | "malformed" | "network" | "mixed-network";
+    };
+
+/**
+ * Validate a custom RPC endpoint and ping it with the read-only getNetwork
+ * method before it can be saved (#21). A malformed or unsafe URL fails before
+ * any fetch, and the ping is bounded to ENDPOINT_PING_TIMEOUT_MS (2 seconds).
+ * The passphrase the endpoint reports must agree with its host and the derived
+ * network name; a mixed answer is refused here, not silently saved.
+ */
+export async function probeCustomEndpoint(
+  rawUrl: string,
+  options: CustomEndpointProbeOptions = {},
+): Promise<CustomEndpointProbeResult> {
+  const urlProblem = rpcEndpointProblem(rawUrl);
+  if (urlProblem) return { ok: false, error: urlProblem, failure: "invalid-url" };
+  const rpcUrl = rawUrl.trim();
+  const timeoutMs = options.timeoutMs ?? ENDPOINT_PING_TIMEOUT_MS;
+  const result = await probeReadOnlyEndpoint(rpcUrl, {
+    timeoutMs,
+    ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.now !== undefined ? { now: options.now } : {}),
+  });
+  if (!result.ok) {
+    const error =
+      result.failure === "timeout"
+        ? `The endpoint did not answer within ${timeoutMs / 1000} seconds.`
+        : result.failure === "unavailable"
+          ? `The endpoint is unreachable: ${result.detail}`
+          : `The endpoint is not a usable Soroban RPC: ${result.detail}`;
+    return { ok: false, error, failure: result.failure };
+  }
+  const config: NetworkConfig = {
+    name: canonicalNetworkNameForPassphrase(result.passphrase),
+    rpcUrl,
+    passphrase: result.passphrase,
+  };
+  const mixed = networkConfigProblem(config);
+  if (mixed) return { ok: false, error: mixed, failure: "mixed-network" };
+  return { ok: true, config, latencyMs: result.latencyMs };
 }

@@ -26,7 +26,8 @@ import {
   xdr,
   type xdr as Xdr,
 } from "@stellar/stellar-sdk";
-import { NETWORK, PHASE1_ARTIFACT, READ_SOURCE_FALLBACK } from "./network.ts";
+import { PHASE1_ARTIFACT, READ_SOURCE_FALLBACK } from "./network.ts";
+import { getActiveNetworkConfig } from "./networkSettings.ts";
 import { guardStorageLedgerKeys, hashToHex, ledgerKeyId, sha256, sha256Hex } from "./scval.ts";
 import { parseContractSpec, type ContractSpecResult } from "./contractSpecParser.ts";
 import {
@@ -46,8 +47,36 @@ import { decodeValidationOutcome, type ValidationOutcome } from "./policyPreflig
 import { withTimeout, DashboardReadError } from "./timeout.ts";
 import { buildReadDiagnostic, redactDiagnosticText } from "../rpc/timeouts.ts";
 
-export function createServer(rpcUrl: string = NETWORK.rpcUrl): rpc.Server {
-  return new rpc.Server(rpcUrl);
+const expectedNetworkByServer = new WeakMap<rpc.Server, string>();
+
+export interface CreateServerOptions {
+  /** The selected network name carried into the client initialization (#21). */
+  expectedNetwork?: string;
+  allowHttp?: boolean;
+}
+
+/**
+ * Create the Soroban RPC client for an endpoint, defaulting to the active
+ * network selection. `expectedNetwork` is recorded on the client so callers and
+ * tests can assert the network interlock that was used at initialization.
+ */
+export function createServer(
+  rpcUrl: string = getActiveNetworkConfig().rpcUrl,
+  options: CreateServerOptions = {},
+): rpc.Server {
+  const allowHttp =
+    options.allowHttp ??
+    /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(rpcUrl);
+  const server = new rpc.Server(rpcUrl, allowHttp ? { allowHttp: true } : {});
+  if (options.expectedNetwork !== undefined) {
+    expectedNetworkByServer.set(server, options.expectedNetwork);
+  }
+  return server;
+}
+
+/** The expectedNetwork passed when a client was created, or undefined for external clients. */
+export function expectedNetworkOf(server: rpc.Server): string | undefined {
+  return expectedNetworkByServer.get(server);
 }
 
 /**
@@ -198,7 +227,7 @@ function readFailure(
     diagnostic: buildReadDiagnostic({
       operation,
       endpoint: endpointOf(server),
-      network: NETWORK.name,
+      network: getActiveNetworkConfig().name,
     }).text,
   };
 }
@@ -227,7 +256,7 @@ export async function readContract<T = unknown>(
       const account = new Account(source, "0");
       const tx = new TransactionBuilder(account, {
         fee: "100",
-        networkPassphrase: NETWORK.passphrase,
+        networkPassphrase: getActiveNetworkConfig().passphrase,
       })
         .addOperation(
           Operation.invokeContractFunction({ contract: contractId, function: fn, args }),
@@ -509,7 +538,7 @@ export async function readWindow(
 export async function readNativeXlmBalance(
   server: rpc.Server,
   guard: string,
-  passphrase: string = NETWORK.passphrase,
+  passphrase: string = getActiveNetworkConfig().passphrase,
 ): Promise<ReadResult<bigint>> {
   try {
     const response = await server.getAssetBalance(guard, Asset.native(), passphrase);
@@ -700,7 +729,7 @@ export async function predictContractId(params: {
   salt: Uint8Array;
   passphrase?: string;
 }): Promise<string> {
-  const passphrase = params.passphrase ?? NETWORK.passphrase;
+  const passphrase = params.passphrase ?? getActiveNetworkConfig().passphrase;
   const networkId = await sha256(new TextEncoder().encode(passphrase));
   const preimage = xdr.HashIdPreimage.envelopeTypeContractId(
     new xdr.HashIdPreimageContractId({

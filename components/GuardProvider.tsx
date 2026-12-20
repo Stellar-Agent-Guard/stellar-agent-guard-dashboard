@@ -28,6 +28,8 @@ import {
 import { usePathname, useRouter } from "next/navigation";
 import type { rpc } from "@stellar/stellar-sdk";
 import { createServer } from "../lib/guard/chain.ts";
+import { hydrateNetworkConfig, networkClientInitOptions } from "../lib/guard/networkSettings.ts";
+import { useActiveNetwork } from "../lib/guard/useNetworkConfig.ts";
 import { readGuardSnapshot, type GuardSnapshot } from "../lib/guard/guardOps.ts";
 import { NETWORK } from "../lib/guard/network.ts";
 import { POLLING, jitteredInterval, startRefreshTimer } from "../lib/guard/polling.ts";
@@ -383,7 +385,21 @@ export function GuardProvider({
    */
   server?: rpc.Server;
 }) {
-  const server = useMemo(() => serverOverride ?? createServer(NETWORK.rpcUrl), [serverOverride]);
+  const activeNetwork = useActiveNetwork();
+  const activeConfig = activeNetwork.config;
+  useEffect(() => {
+    // Restore a saved preset or custom endpoint after hydration; the first render
+    // uses the build default so server and client markup agree.
+    hydrateNetworkConfig();
+  }, []);
+  const server = useMemo(() => {
+    if (serverOverride) return serverOverride;
+    const init = networkClientInitOptions(activeConfig);
+    return createServer(init.rpcUrl, {
+      expectedNetwork: init.expectedNetwork,
+      allowHttp: init.allowHttp,
+    });
+  }, [serverOverride, activeConfig]);
   // The cross-tab coordinator. It is transport-agnostic (BroadcastChannel with a
   // localStorage fallback) and inert where neither exists, so the provider never
   // branches on availability. Created once per tab.
@@ -655,8 +671,8 @@ export function GuardProvider({
   // `?network=` that decode refused to adopt is dropped from the URL by this
   // first write, while unrelated parameters (`?demo=true`) pass through.
   useEffect(() => {
-    writeUrlState({ guard, network: NETWORK.name });
-  }, [guard]);
+    writeUrlState({ guard, network: activeConfig.name });
+  }, [guard, activeConfig.name]);
 
   // The active tab, in both directions. On the first run a tab the shared URL
   // already named is *preserved* — it is what the console page's restore reads
@@ -728,8 +744,8 @@ export function GuardProvider({
         if (!address || cancelled || !sessionGuardRef.current.isCurrent(attempt)) return;
         const network = await connector.getNetwork();
         if (cancelled || !sessionGuardRef.current.isCurrent(attempt)) return;
-        const mismatch = detectNetworkMismatch(network.passphrase, NETWORK.passphrase, {
-          targetNetwork: NETWORK.name,
+        const mismatch = detectNetworkMismatch(network.passphrase, activeConfig.passphrase, {
+          targetNetwork: activeConfig.name,
           walletNetwork: network.name,
         });
         if (mismatch) {
@@ -753,7 +769,7 @@ export function GuardProvider({
     return () => {
       cancelled = true;
     };
-  }, [demo, scope]);
+  }, [demo, scope, activeConfig.passphrase, activeConfig.name]);
 
   const connect = useCallback(
     async (preferred?: WalletProviderId) => {
@@ -775,10 +791,14 @@ export function GuardProvider({
         // answer is stale, so it neither enables a session nor reports an error.
         if (!sessionGuardRef.current.isCurrent(attempt)) return;
         setWalletNetwork(connection.network.passphrase);
-        const mismatch = detectNetworkMismatch(connection.network.passphrase, NETWORK.passphrase, {
-          targetNetwork: NETWORK.name,
-          walletNetwork: connection.network.name,
-        });
+        const mismatch = detectNetworkMismatch(
+          connection.network.passphrase,
+          activeConfig.passphrase,
+          {
+            targetNetwork: activeConfig.name,
+            walletNetwork: connection.network.name,
+          },
+        );
         if (mismatch) {
           // The session stays unconnected on purpose. A wallet on another
           // network can be *read* with, but a signature it produces is for a
@@ -814,7 +834,7 @@ export function GuardProvider({
         if (sessionGuardRef.current.isCurrent(attempt)) setConnecting(false);
       }
     },
-    [providerId, scope],
+    [providerId, scope, activeConfig.passphrase, activeConfig.name],
   );
 
   /**
@@ -828,8 +848,8 @@ export function GuardProvider({
     const api = await loadFreighterNetworkApi(scope.freighterLoader);
     const outcome = await requestFreighterNetworkSwitch({
       api,
-      targetPassphrase: NETWORK.passphrase,
-      targetNetwork: NETWORK.name,
+      targetPassphrase: activeConfig.passphrase,
+      targetNetwork: activeConfig.name,
     });
     if (outcome.kind === "switched") {
       setNetworkMismatch(null);
@@ -837,7 +857,7 @@ export function GuardProvider({
       await connect("freighter");
     }
     return outcome;
-  }, [scope, connect]);
+  }, [scope, connect, activeConfig.passphrase, activeConfig.name]);
 
   const disconnect = useCallback(() => {
     // Invalidating first means an in-flight provider callback can no longer be
@@ -889,9 +909,9 @@ export function GuardProvider({
     // fallback covers the silent reconnect on page load, where an address was
     // read from an already-authorized extension without a connector being built.
     const connector = connectorRef.current;
-    if (connector) return connectorSigner(connector, address, NETWORK.passphrase);
-    return freighterSigner(address, NETWORK.passphrase);
-  }, [wallet, demo]);
+    if (connector) return connectorSigner(connector, address, activeConfig.passphrase);
+    return freighterSigner(address, activeConfig.passphrase);
+  }, [wallet, demo, activeConfig.passphrase]);
 
   const refresh = useCallback(async () => {
     if (!guard) return;

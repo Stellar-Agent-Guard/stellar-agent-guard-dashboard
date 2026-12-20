@@ -53,7 +53,8 @@ import {
   subscribeWriteInterruption,
   type WritePhase,
 } from "../lib/guard/writeReview.ts";
-import { NETWORK, RPC_HEALTH_CAVEAT, describeRpcHealth } from "../lib/guard/network.ts";
+import { NETWORK_PRESETS, RPC_HEALTH_CAVEAT, describeRpcHealth } from "../lib/guard/network.ts";
+import { useActiveNetwork } from "../lib/guard/useNetworkConfig.ts";
 import {
   probeRpcHealth,
   sanitizeEndpointOrigin,
@@ -83,6 +84,13 @@ export function WalletBar() {
     switchNetwork,
   } = useGuard();
   const demo = useDemoMode();
+  const activeNetwork = useActiveNetwork();
+  const activeConfig = activeNetwork.config;
+  const activeNetworkLabel =
+    activeNetwork.presetId === "custom"
+      ? "Custom endpoint"
+      : (NETWORK_PRESETS.find((preset) => preset.id === activeNetwork.presetId)?.label ??
+        activeNetwork.presetId);
   const { masked } = usePrivacy();
   const [newAddress, setNewAddress] = useState("");
   const [addError, setAddError] = useState<string | null>(null);
@@ -116,23 +124,25 @@ export function WalletBar() {
   const [health, setHealth] = useState<RpcHealthResult | null>(null);
   const [probing, setProbing] = useState(false);
   const [healthDismissed, setHealthDismissed] = useState(false);
-  const probedOnce = useRef(false);
+  const probedUrlRef = useRef<string | null>(null);
 
   const probeEndpoint = useCallback(async () => {
     setProbing(true);
     try {
-      setHealth(await probeRpcHealth(NETWORK.rpcUrl));
+      setHealth(await probeRpcHealth(activeConfig.rpcUrl));
     } finally {
       setProbing(false);
     }
-  }, []);
+  }, [activeConfig.rpcUrl]);
 
   useEffect(() => {
-    // React's development double-invoke must not turn "once" into "twice".
-    if (probedOnce.current) return;
-    probedOnce.current = true;
+    // React's development double-invoke must not turn "once" into "twice" per endpoint.
+    if (probedUrlRef.current === activeConfig.rpcUrl) return;
+    probedUrlRef.current = activeConfig.rpcUrl;
+    setHealth(null);
+    setHealthDismissed(false);
     void probeEndpoint();
-  }, [probeEndpoint]);
+  }, [activeConfig.rpcUrl, probeEndpoint]);
 
   const healthCopy = health === null ? null : describeRpcHealth(health);
 
@@ -438,6 +448,9 @@ export function WalletBar() {
         >
           <div className="row" style={{ justifyContent: "space-between" }}>
             <strong>RPC endpoint health</strong>
+            <span className="tiny" data-testid="walletbar-active-network">
+              {activeNetworkLabel} ({activeConfig.name})
+            </span>
             <button
               type="button"
               className="secondary"
@@ -448,7 +461,7 @@ export function WalletBar() {
               Dismiss
             </button>
           </div>
-          <span className="tiny mono">{sanitizeEndpointOrigin(NETWORK.rpcUrl)}</span>
+          <span className="tiny mono">{sanitizeEndpointOrigin(activeConfig.rpcUrl)}</span>
           <span className="tiny">
             {probing ? "Checking…" : healthCopy === null ? "Not checked" : healthCopy.label}
           </span>
@@ -673,6 +686,7 @@ export function WalletPickerModal({
   onClose: () => void;
   onChoose: (provider: WalletProviderId) => void;
 }) {
+  const activeNetwork = useActiveNetwork();
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
@@ -699,7 +713,7 @@ export function WalletPickerModal({
           <strong>Read-only connection preview</strong>
           <span className="tiny" style={{ display: "block", marginTop: 4 }}>
             Connecting requests read-only access to your public Stellar address and active network (
-            {NETWORK.name}).
+            {activeNetwork.config.name}).
           </span>
           <span className="tiny muted" style={{ display: "block", marginTop: 4 }}>
             No secret keys or signing authority are ever requested. Every contract write is
