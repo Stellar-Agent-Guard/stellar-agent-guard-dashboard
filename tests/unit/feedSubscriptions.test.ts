@@ -335,7 +335,12 @@ describe("additional feed subscription guards", () => {
                 latestLedger: 10,
                 gaps: {
                   lost: [
-                    { reason: "history_pruned" as const, fromLedger: 1, toLedger: 2, detectedAtLedger: 10 },
+                    {
+                      reason: "history_pruned" as const,
+                      fromLedger: 1,
+                      toLedger: 2,
+                      detectedAtLedger: 10,
+                    },
                   ],
                   unsettled: {
                     reason: "cursor_regressed" as const,
@@ -380,7 +385,13 @@ describe("additional feed subscription guards", () => {
   });
 
   it("handles zero cap and dropped status reporting", async () => {
-    const feed = new MultiGuardFeed({ cap: 0, createFeed: (guard) => ({ guard, pollOnce: async () => ({ events: [], cursor: "", latestLedger: 0 }) }) });
+    const feed = new MultiGuardFeed({
+      cap: 0,
+      createFeed: (guard) => ({
+        guard,
+        pollOnce: async () => ({ events: [], cursor: "", latestLedger: 0 }),
+      }),
+    });
     feed.sync([source(GUARD_A, "A")]);
     assert.equal(feed.listenerCount(), 0);
     assert.equal(feed.isCapped(), true);
