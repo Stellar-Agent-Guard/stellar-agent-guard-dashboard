@@ -41,6 +41,12 @@ function areValuesEqual(oldVal: unknown, newVal: unknown): boolean {
  * @param newConfig - The incoming policy configuration to compare against.
  * @returns A {@link PolicyDiff} detailing field-by-field differences and warnings.
  */
+/**
+ * Computes the difference between two policy objects.
+ * @param oldPolicy - The previous policy object
+ * @param newPolicy - The new policy object
+ * @returns An array of policy difference descriptions or structured diff items
+ */
 export function computePolicyDiff(
   oldConfig: PolicyConfig | null,
   newConfig: PolicyConfig
