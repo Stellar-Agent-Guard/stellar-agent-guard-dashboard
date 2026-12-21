@@ -127,14 +127,6 @@ export interface PolicyProfileComparison {
  * - Pure computation with zero side effects or RPC mutations.
  * - Highlights differences between fields.
  * - Prominently flags network mismatches when profiles target different networks (e.g. Testnet vs Mainnet).
- */
-/**
- * Compares two policy profiles side-by-side without applying either and without RPC writes.
- *
- * Guarantees:
- * - Pure computation with zero side effects or RPC mutations.
- * - Highlights differences between fields.
- * - Prominently flags network mismatches when profiles target different networks (e.g. Testnet vs Mainnet).
  *
  * @param profileA - The baseline profile (left side).
  * @param profileB - The incoming profile to compare against (right side).
