@@ -48,6 +48,9 @@ export interface RunAssertion {
   actual: unknown;
 }
 
+/**
+ * Contract presence information recorded during a proof run.
+ */
 export interface RunContractIds {
   guard: string;
   token: string;
@@ -150,23 +153,56 @@ function stepSatisfied(value: unknown): boolean {
  * writing `phase3-proof.json` in those cases, but `--emit` still writes a run
  * record, so a regression shows up here as a failing row rather than as silence.
  */
-export function deriveAssertions(facts: ProofFacts): RunAssertion[] {
-  const freezeReason = text(field(facts.transferWhileFrozen, "reason"));
-  const frozenKind = text(field(facts.transferWhileFrozen, "kind"));
-  const telemetryKinds = Array.isArray(field(facts.telemetry, "kinds"))
+/**
+ * Extracts and filters telemetry kinds from proof facts.
+ * @param {ProofFacts} facts - The raw proof facts.
+ * @returns {string[]}
+ */
+function extractTelemetryKinds(facts: ProofFacts): string[] {
+  return Array.isArray(field(facts.telemetry, "kinds"))
     ? (field(facts.telemetry, "kinds") as unknown[]).filter(
         (k): k is string => typeof k === "string",
       )
     : [];
-  const missing = Array.isArray(facts.telemetryMissingFromScan)
+}
+
+/**
+ * Extracts and filters missing telemetry keys from proof facts.
+ * @param {ProofFacts} facts - The raw proof facts.
+ * @returns {string[]}
+ */
+function extractMissingTelemetry(facts: ProofFacts): string[] {
+  return Array.isArray(facts.telemetryMissingFromScan)
     ? facts.telemetryMissingFromScan.filter((k): k is string => typeof k === "string")
     : [];
-  const checkWhileFrozen = facts.checkWhileFrozen;
-  const checkFrozenBlocked =
+}
+
+/**
+ * Checks if the freeze check result indicates a block status.
+ * @param {unknown} checkWhileFrozen - The checkWhileFrozen proof fact.
+ * @returns {boolean}
+ */
+function isCheckFrozenBlocked(checkWhileFrozen: unknown): boolean {
+  return (
     Array.isArray(checkWhileFrozen) &&
     checkWhileFrozen.length === 2 &&
     checkWhileFrozen[0] === "Blocked" &&
-    checkWhileFrozen[1] === "admin_frozen";
+    checkWhileFrozen[1] === "admin_frozen"
+  );
+}
+
+/**
+ * Derives run assertions from proof facts.
+ * @param {ProofFacts} facts - The raw proof facts from the run.
+ * @returns {RunAssertion[]} An array of evaluated run assertions.
+ */
+export function deriveAssertions(facts: ProofFacts): RunAssertion[] {
+  const freezeReason = text(field(facts.transferWhileFrozen, "reason"));
+  const frozenKind = text(field(facts.transferWhileFrozen, "kind"));
+  const telemetryKinds = extractTelemetryKinds(facts);
+  const missing = extractMissingTelemetry(facts);
+  const checkWhileFrozen = facts.checkWhileFrozen;
+  const checkFrozenBlocked = isCheckFrozenBlocked(checkWhileFrozen);
 
   return [
     {
@@ -301,6 +337,11 @@ export interface BuildRunRecordInput {
  * contributes no key at all rather than a placeholder, because "this run did not
  * spend a transaction here" is a fact worth being able to see.
  */
+/**
+ * Collects transaction hashes from proof facts.
+ * @param {ProofFacts} facts - The raw proof facts from the run.
+ * @returns {Record<string, string>} A record mapping step labels to transaction hashes.
+ */
 export function collectTxHashes(facts: ProofFacts): Record<string, string> {
   const hashes: Record<string, string> = {};
   const seen: Record<string, number> = {};
@@ -345,6 +386,12 @@ export function collectTxHashes(facts: ProofFacts): Record<string, string> {
  * ad-hoc replacer so that "this record is machine-parseable" is a property of
  * the module that owns the shape rather than of every place that writes one.
  */
+/**
+ * Serializes a run record into JSON string format.
+ * @param {RunRecord} record - The run record to serialize.
+ * @param {number} [indent=2] - The indentation spaces for formatting.
+ * @returns {string} The serialized JSON string.
+ */
 export function serializeRunRecord(record: RunRecord, indent = 2): string {
   return JSON.stringify(
     record,
@@ -353,6 +400,11 @@ export function serializeRunRecord(record: RunRecord, indent = 2): string {
   );
 }
 
+/**
+ * Builds a complete run record from input details.
+ * @param {BuildRunRecordInput} input - The input data needed to construct the run record.
+ * @returns {RunRecord} The fully constructed run record.
+ */
 export function buildRunRecord(input: BuildRunRecordInput): RunRecord {
   return {
     schemaVersion: RUN_RECORD_SCHEMA_VERSION,
@@ -393,6 +445,11 @@ export interface RunComparison {
  * Sorting matters because a mismatch report is meant to be read by a human, and
  * "these two records differ" is noise if the difference is only key order.
  */
+/**
+ * Canonicalizes a value by sorting object keys recursively and stringifying bigints.
+ * @param {unknown} value - The value to canonicalize.
+ * @returns {unknown} The canonicalized value representation.
+ */
 export function canonicalize(value: unknown): unknown {
   if (typeof value === "bigint") return value.toString();
   if (Array.isArray(value)) return value.map(canonicalize);
@@ -413,6 +470,11 @@ function render(value: unknown): string {
  * The invariant half: everything that must be identical on a re-run for the
  * committed record to still describe this code.
  */
+/**
+ * Extracts the invariant tier from a run record.
+ * @param {RunRecord} record - The run record.
+ * @returns {Record<string, unknown>} The invariant tier representation.
+ */
 export function invariantTier(record: RunRecord): Record<string, unknown> {
   return {
     schemaVersion: record.schemaVersion,
@@ -428,6 +490,11 @@ export function invariantTier(record: RunRecord): Record<string, unknown> {
 }
 
 /** The volatile half: the facts a re-run is *expected* to change. */
+/**
+ * Extracts the volatile tier from a run record.
+ * @param {RunRecord} record - The run record.
+ * @returns {Record<string, unknown>} The volatile tier representation.
+ */
 export function volatileTier(record: RunRecord): Record<string, unknown> {
   return {
     runDate: record.runDate,
@@ -465,6 +532,12 @@ function diffTier(
  * differences are returned so a reader can see *that* the run was live rather
  * than a copy, which is the part a plain `git diff` cannot tell you.
  */
+/**
+ * Compares a committed run record with a fresh run record under the two-tier rule.
+ * @param {RunRecord} committed - The committed baseline run record.
+ * @param {RunRecord} fresh - The freshly emitted run record.
+ * @returns {RunComparison} The result of the two-tier comparison.
+ */
 export function compareRunRecords(committed: RunRecord, fresh: RunRecord): RunComparison {
   const invariantMismatches = diffTier(invariantTier(committed), invariantTier(fresh));
   const volatileChanged = diffTier(volatileTier(committed), volatileTier(fresh));
@@ -491,6 +564,12 @@ function gitHead(): string | null {
  * is a far better outcome than a proof run that refuses to finish because the
  * directory is not a repository.
  */
+/**
+ * Resolves the Git SHA from environment variables or HEAD.
+ * @param {Record<string, string | undefined>} env - Environment variables map.
+ * @param {() => string | null} [readHead=gitHead] - Optional function to read the git HEAD commit SHA.
+ * @returns {string | null} The resolved Git SHA, or null if unavailable.
+ */
 export function resolveGitSha(
   env: Record<string, string | undefined>,
   readHead: () => string | null = gitHead,
@@ -507,6 +586,10 @@ export function resolveGitSha(
 }
 
 /** Convenience wrapper around `resolveGitSha` over the real environment. */
+/**
+ * Retrieves the current Git SHA using the current process environment.
+ * @returns {string | null} The current Git SHA, or null if unavailable.
+ */
 export function currentGitSha(): string | null {
   return resolveGitSha(process.env);
 }
