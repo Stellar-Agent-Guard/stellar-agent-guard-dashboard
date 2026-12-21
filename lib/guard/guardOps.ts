@@ -9,7 +9,8 @@
 
 import { Account, Address, Operation, TransactionBuilder, rpc, xdr } from "@stellar/stellar-sdk";
 import { verifyGuardWasm, type GuardStatus, type PolicyConfig } from "stellar-agent-guard-sdk";
-import { NETWORK, PHASE1_ARTIFACT } from "./network.ts";
+import { PHASE1_ARTIFACT } from "./network.ts";
+import { getActiveNetworkConfig } from "./networkSettings.ts";
 import { buildPolicyConfig, type PolicyDraft } from "./policyForm.ts";
 import {
   fetchContractWasm,
@@ -32,10 +33,12 @@ import {
   isWalletCancellation,
   diagnosticEventsOf,
   invokeWithWallet,
+  previewAuthorizationSummary,
   writeBoundary,
   type InvokeResult,
   type WalletSigner,
 } from "./submit.ts";
+import type { AuthorizationContext } from "./authorizationSummary.ts";
 import { addressToScVal, hexToBytes } from "./scval.ts";
 import { announce } from "./useAnnounce.ts";
 import { recordTx } from "./txHistory.ts";
@@ -124,7 +127,7 @@ export async function submitOperation(params: {
   label?: string;
   passphrase?: string;
 }): Promise<InvokeResult> {
-  const passphrase = params.passphrase ?? NETWORK.passphrase;
+  const passphrase = params.passphrase ?? getActiveNetworkConfig().passphrase;
   const { server, signer } = params;
   const label = params.label ?? "host_function_operation";
 
@@ -232,7 +235,7 @@ export async function submitOperation(params: {
         operation: label,
         status: "confirmed",
         feeStroops,
-        networkName: NETWORK.name,
+        networkName: getActiveNetworkConfig().name,
         networkPassphrase: passphrase,
       });
       announce(
@@ -255,7 +258,7 @@ export async function submitOperation(params: {
         operation: label,
         status: "failed",
         feeStroops,
-        networkName: NETWORK.name,
+        networkName: getActiveNetworkConfig().name,
         networkPassphrase: passphrase,
       });
       announce("Transaction failed on chain");
@@ -275,7 +278,7 @@ export async function submitOperation(params: {
     operation: label,
     status: "failed",
     feeStroops,
-    networkName: NETWORK.name,
+    networkName: getActiveNetworkConfig().name,
     networkPassphrase: passphrase,
   });
   announce("Transaction failed on chain");
@@ -556,6 +559,35 @@ function parseAgentPubkey(
   return { ok: true, bytes };
 }
 
+/**
+ * The authorization context a write is executed under (issue #343).
+ *
+ * A panel that showed the operator the operation, the guard, the network and the
+ * admin account passes that copy, and the pipeline checks it against the
+ * transaction it is about to simulate. A caller with no panel — the local sandbox
+ * script, the Phase 3 proof harness, a unit test driving one operation — gets the
+ * same reading of the same transaction from `previewAuthorizationSummary`, so the
+ * check runs on every write rather than only on the ones that remembered to ask.
+ * `null` means there was nothing to read (no admin address yet, so no wallet is
+ * connected), and the pipeline refuses a `null` authorization instead of treating
+ * the absence as agreement.
+ */
+function authorizationFor(params: {
+  contract: string;
+  fn: string;
+  admin: string;
+  passphrase: string;
+  confirmed: AuthorizationContext | null | undefined;
+}): AuthorizationContext | null {
+  if (params.confirmed !== undefined) return params.confirmed;
+  return previewAuthorizationSummary({
+    contract: params.contract,
+    fn: params.fn,
+    admin: params.admin,
+    passphrase: params.passphrase,
+  });
+}
+
 /** Register the admin (the connected wallet) and the agent's raw Ed25519 key. */
 export async function initializeGuard(params: {
   server: rpc.Server;
@@ -563,6 +595,7 @@ export async function initializeGuard(params: {
   guard: string;
   agentPubkeyHex: string;
   passphrase?: string;
+  authorization?: AuthorizationContext | null;
 }): Promise<InvokeResult> {
   const pubkey = parseAgentPubkey(params.agentPubkeyHex, "agent public key");
   if (!pubkey.ok) {
@@ -573,6 +606,7 @@ export async function initializeGuard(params: {
       diagnosticEvents: [],
     };
   }
+  const passphrase = params.passphrase ?? getActiveNetworkConfig().passphrase;
   return invokeWithWallet({
     server: params.server,
     contract: params.guard,
@@ -583,6 +617,13 @@ export async function initializeGuard(params: {
     // an outcome the operator can act on rather than a thrown error (issue #291).
     cancelOnDecline: true,
     ...(params.passphrase !== undefined ? { passphrase: params.passphrase } : {}),
+    authorization: authorizationFor({
+      contract: params.guard,
+      fn: "initialize",
+      admin: params.signer.address,
+      passphrase,
+      confirmed: params.authorization,
+    }),
   });
 }
 
@@ -594,6 +635,7 @@ export async function installPolicy(params: {
   draft: PolicyDraft;
   passphrase?: string;
   exportOnly?: boolean;
+  authorization?: AuthorizationContext | null;
 }): Promise<{ kind: "invalid"; issues: string[] } | { kind: "invoked"; result: InvokeResult }> {
   const built = buildPolicyConfig(params.draft);
   if (!built.ok)
@@ -606,6 +648,13 @@ export async function installPolicy(params: {
     signer: params.signer,
     ...(params.passphrase !== undefined ? { passphrase: params.passphrase } : {}),
     ...(params.exportOnly !== undefined ? { exportOnly: params.exportOnly } : {}),
+    authorization: authorizationFor({
+      contract: params.guard,
+      fn: "set_policy",
+      admin: params.signer.address,
+      passphrase: params.passphrase ?? getActiveNetworkConfig().passphrase,
+      confirmed: params.authorization,
+    }),
   });
   return { kind: "invoked", result };
 }
@@ -617,6 +666,7 @@ export function freezeGuard(params: {
   guard: string;
   passphrase?: string;
   exportOnly?: boolean;
+  authorization?: AuthorizationContext | null;
 }): Promise<InvokeResult> {
   return invokeWithWallet({
     server: params.server,
@@ -626,6 +676,13 @@ export function freezeGuard(params: {
     signer: params.signer,
     ...(params.passphrase !== undefined ? { passphrase: params.passphrase } : {}),
     ...(params.exportOnly !== undefined ? { exportOnly: params.exportOnly } : {}),
+    authorization: authorizationFor({
+      contract: params.guard,
+      fn: "freeze",
+      admin: params.signer.address,
+      passphrase: params.passphrase ?? getActiveNetworkConfig().passphrase,
+      confirmed: params.authorization,
+    }),
   });
 }
 
@@ -720,7 +777,7 @@ export async function simulateFreeze(params: {
   guard: string;
   passphrase?: string;
 }): Promise<FreezeSimulationResult> {
-  const passphrase = params.passphrase ?? NETWORK.passphrase;
+  const passphrase = params.passphrase ?? getActiveNetworkConfig().passphrase;
   const { server, signer } = params;
 
   let account: Account;
@@ -810,6 +867,7 @@ export function unfreezeGuard(params: {
   guard: string;
   passphrase?: string;
   exportOnly?: boolean;
+  authorization?: AuthorizationContext | null;
 }): Promise<InvokeResult> {
   return invokeWithWallet({
     server: params.server,
@@ -819,6 +877,13 @@ export function unfreezeGuard(params: {
     signer: params.signer,
     ...(params.passphrase !== undefined ? { passphrase: params.passphrase } : {}),
     ...(params.exportOnly !== undefined ? { exportOnly: params.exportOnly } : {}),
+    authorization: authorizationFor({
+      contract: params.guard,
+      fn: "unfreeze",
+      admin: params.signer.address,
+      passphrase: params.passphrase ?? getActiveNetworkConfig().passphrase,
+      confirmed: params.authorization,
+    }),
   });
 }
 
@@ -829,6 +894,7 @@ export function revokePolicy(params: {
   guard: string;
   passphrase?: string;
   exportOnly?: boolean;
+  authorization?: AuthorizationContext | null;
 }): Promise<InvokeResult> {
   return invokeWithWallet({
     server: params.server,
@@ -838,6 +904,13 @@ export function revokePolicy(params: {
     signer: params.signer,
     ...(params.passphrase !== undefined ? { passphrase: params.passphrase } : {}),
     ...(params.exportOnly !== undefined ? { exportOnly: params.exportOnly } : {}),
+    authorization: authorizationFor({
+      contract: params.guard,
+      fn: "revoke_policy",
+      admin: params.signer.address,
+      passphrase: params.passphrase ?? getActiveNetworkConfig().passphrase,
+      confirmed: params.authorization,
+    }),
   });
 }
 
@@ -848,6 +921,7 @@ export async function rotateAgentKey(params: {
   guard: string;
   newAgentPubkeyHex: string;
   passphrase?: string;
+  authorization?: AuthorizationContext | null;
 }): Promise<InvokeResult> {
   const pubkey = parseAgentPubkey(params.newAgentPubkeyHex, "new agent public key");
   if (!pubkey.ok) {
@@ -865,6 +939,13 @@ export async function rotateAgentKey(params: {
     args: [xdr.ScVal.scvBytes(pubkey.bytes)],
     signer: params.signer,
     ...(params.passphrase !== undefined ? { passphrase: params.passphrase } : {}),
+    authorization: authorizationFor({
+      contract: params.guard,
+      fn: "rotate_agent_key",
+      admin: params.signer.address,
+      passphrase: params.passphrase ?? getActiveNetworkConfig().passphrase,
+      confirmed: params.authorization,
+    }),
   });
 }
 
