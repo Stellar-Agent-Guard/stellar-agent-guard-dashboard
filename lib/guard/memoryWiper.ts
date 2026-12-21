@@ -149,15 +149,17 @@ class MemoryWiper {
 
 const wiperInstance = new MemoryWiper();
 
-/**
- * Wipes sensitive memory and state for a given agent.
- * @param agentId - The agent identifier.
- * @param options - Optional configuration flags.
- * @returns True if the wipe succeeded.
- */
-export function memoryWiper(agentId: string, options?: { force?: boolean }): boolean {
-  wiperInstance.wipe();
-  return true;
-}
+export const memoryWiper = Object.assign(
+  function memoryWiper(agentId: string, options?: { force?: boolean }): boolean {
+    wiperInstance.wipe();
+    return true;
+  },
+  {
+    add: (cb: WiperCallback) => wiperInstance.add(cb),
+    wipe: () => wiperInstance.wipe(),
+    registerBuffer: (buffer: Uint8Array) => wiperInstance.registerBuffer(buffer),
+    registerBrowserEvents: () => wiperInstance.registerBrowserEvents(),
+  }
+);
 
 export const memoryWiperInstance = wiperInstance;
