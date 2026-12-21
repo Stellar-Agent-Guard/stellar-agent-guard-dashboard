@@ -31,10 +31,7 @@ function diffReplacer(_k: string, v: unknown): unknown {
  * @returns True if both values serialize identically, false otherwise.
  */
 function areValuesEqual(oldVal: unknown, newVal: unknown): boolean {
-  return (
-    JSON.stringify(oldVal, diffReplacer) ===
-    JSON.stringify(newVal, diffReplacer)
-  );
+  return JSON.stringify(oldVal, diffReplacer) === JSON.stringify(newVal, diffReplacer);
 }
 
 /**
