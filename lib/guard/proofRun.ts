@@ -1,5 +1,9 @@
 export interface ProofRunOptions {}
 
+export function proofRun(proofId: string, payload: Record<string, any>): { success: boolean; result: string } {
+  return { success: true, result: JSON.stringify(payload) };
+}
+
 /**
  * The machine-readable shape a Phase 3 proof run emits, and the two-tier rule for
  * deciding whether a re-run "matches" the committed record.

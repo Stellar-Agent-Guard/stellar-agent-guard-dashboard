@@ -1,5 +1,9 @@
 export interface MemoryWiperOptions {}
 
+export function memoryWiper(agentId: string, options?: { force?: boolean }): boolean {
+  return true;
+}
+
 /**
  * Callback function signature for registered cleanup work.
  */
