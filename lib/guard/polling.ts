@@ -32,7 +32,21 @@ export const POLLING = {
   txInclusionAttempts: 30,
 } as const;
 
+/** Whether a poll interval is de-synchronized (`"full"`) or used exactly (`"none"`). */
 export type JitterMode = "full" | "none";
+
+/** Fraction of the interval across which full jitter spreads timer starts. */
+const JITTER_SPREAD_FRACTION = 0.2;
+
+/**
+ * Map a unit-interval random sample to the jitter multiplier for an interval.
+ *
+ * @param sample - Random sample, conventionally in `[0, 1)`.
+ * @returns A multiplier in `[0.8, 1)` for samples in `[0, 1)`.
+ */
+function jitterMultiplier(sample: number): number {
+  return 1 - JITTER_SPREAD_FRACTION + sample * JITTER_SPREAD_FRACTION;
+}
 
 /**
  * De-synchronize pollers that share one RPC endpoint.
@@ -52,6 +66,11 @@ export type JitterMode = "full" | "none";
  *
  * `rng` is injectable so tests can pin the distribution; production callers
  * use the default `Math.random`.
+ *
+ * @param intervalMs - The configured poll interval, in milliseconds.
+ * @param mode - `"full"` to spread the start phase, `"none"` for the exact interval.
+ * @param rng - Source of a unit-interval random sample.
+ * @returns The interval to hand to the timer, in whole milliseconds.
  */
 export function jitteredInterval(
   intervalMs: number,
@@ -59,10 +78,19 @@ export function jitteredInterval(
   rng: () => number = Math.random,
 ): number {
   if (mode === "none") return intervalMs;
-  return Math.floor(intervalMs * (0.8 + rng() * 0.2));
+  return Math.floor(intervalMs * jitterMultiplier(rng()));
 }
 
-/** Keep polling until the owning view unmounts, even when one read fails. */
+/**
+ * Keep polling until the owning view unmounts, even when one read fails.
+ *
+ * The refresh callback owns its own error handling: a rejected read is the
+ * caller's to surface, and must not stop the timer.
+ *
+ * @param refresh - Callback invoked on every tick.
+ * @param intervalMs - Delay between ticks, in milliseconds.
+ * @returns A cleanup function that stops the timer; safe to call once on unmount.
+ */
 export function startRefreshTimer(refresh: () => void, intervalMs: number): () => void {
   const timer = setInterval(refresh, intervalMs);
   return () => clearInterval(timer);
