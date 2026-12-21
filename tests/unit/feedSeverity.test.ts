@@ -346,7 +346,11 @@ test("an unrecognised decision result degrades to the stream, not to a crash", (
       // A result value this build has never seen, as a future SDK could hand
       // back. The cast is the point: the derivation must not rely on the union
       // being closed.
-      decision: { result: "unrecognised", reason: null, source } as unknown as GuardEvent["decision"],
+      decision: {
+        result: "unrecognised",
+        reason: null,
+        source,
+      } as unknown as GuardEvent["decision"],
     });
   assert.equal(severityFor(unknown("diagnostic")), "diagnostic");
   assert.equal(severityFor(unknown("ledger")), "lifecycle");

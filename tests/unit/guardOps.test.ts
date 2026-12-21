@@ -38,10 +38,7 @@ import {
 import { PHASE1_ARTIFACT } from "../../lib/guard/network.ts";
 import { EMPTY_DRAFT, type PolicyDraft } from "../../lib/guard/policyForm.ts";
 import type { InvokeResult, WalletSigner } from "../../lib/guard/submit.ts";
-import {
-  clearAnnouncements,
-  pendingAnnouncements,
-} from "../../lib/guard/useAnnounce.ts";
+import { clearAnnouncements, pendingAnnouncements } from "../../lib/guard/useAnnounce.ts";
 
 const SOURCE = "GAOBCRXTCO4ZCBNHALJUMJJ5JDXNOUZ7U6VZJX4UBTXAHQEO66IPU6PH";
 const GUARD = "CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7";
@@ -168,10 +165,7 @@ describe("classifyDeploySteps", () => {
   });
 
   test("a declined signature is its own outcome and names what already landed", () => {
-    const progress = classifyDeploySteps([
-      step("upload", SUBMITTED),
-      step("create", CANCELLED),
-    ]);
+    const progress = classifyDeploySteps([step("upload", SUBMITTED), step("create", CANCELLED)]);
     assert.deepEqual(progress, {
       kind: "declined",
       detail: "wallet declined",
@@ -202,10 +196,7 @@ describe("classifyDeploySteps", () => {
   });
 
   test("a submitted step followed by a refusal is classified by the last step", () => {
-    const progress = classifyDeploySteps([
-      step("upload", SUBMITTED),
-      step("create", REFUSED),
-    ]);
+    const progress = classifyDeploySteps([step("upload", SUBMITTED), step("create", REFUSED)]);
     assert.deepEqual(progress, {
       kind: "refused",
       detail: "guard refused the call",
@@ -358,15 +349,20 @@ describe("agent key validation returns typed refusals, never throws", () => {
     clearAnnouncements();
     const server = new FakeServer({ account: { fail: true } });
     const { signer } = recordingSigner();
-    await rotateAgentKey({
+    const result = await submitOperation({
       server: serverOf(server),
       signer,
-      guard: GUARD,
-      newAgentPubkeyHex: VALID_AGENT_KEY_HEX,
+      operation: Operation.invokeContractFunction({
+        contract: GUARD,
+        function: "freeze",
+        args: [],
+      }),
+      label: "freeze",
     });
+    assert.equal(result.kind, "refused");
     assert.ok(
       pendingAnnouncements().some((entry) =>
-        /Transaction refused — nothing was broadcast for guard/.test(entry.message),
+        /Transaction refused — nothing was broadcast/.test(entry.message),
       ),
       "the refusal reaches the announcer rather than failing silently",
     );

@@ -97,7 +97,10 @@ describe("one refresh round", () => {
   test("polls every tailed guard exactly once and forwards the limit", async () => {
     const a = scriptedRunner(GUARD_A, [{ events: [row(10)], latestLedger: 10 }]);
     const b = scriptedRunner(GUARD_B, [{ events: [row(11)], latestLedger: 11 }]);
-    const runners: Record<string, ReturnType<typeof scriptedRunner>> = { [GUARD_A]: a, [GUARD_B]: b };
+    const runners: Record<string, ReturnType<typeof scriptedRunner>> = {
+      [GUARD_A]: a,
+      [GUARD_B]: b,
+    };
     const feed = new MultiGuardFeed({ cap: 2, createFeed: (guard) => runners[guard]!.runner });
     feed.sync([source(GUARD_A, "Guard A"), source(GUARD_B, "Guard B")]);
 
@@ -136,11 +139,12 @@ describe("one refresh round", () => {
   });
 
   test("merged events are newest-first, and diagnostic rows (no ledger) sort above committed ones", async () => {
-    const a = scriptedRunner(GUARD_A, [
-      { events: [row(5), row(null), row(9)], latestLedger: 9 },
-    ]);
+    const a = scriptedRunner(GUARD_A, [{ events: [row(5), row(null), row(9)], latestLedger: 9 }]);
     const b = scriptedRunner(GUARD_B, [{ events: [row(7), row(9)], latestLedger: 9 }]);
-    const runners: Record<string, ReturnType<typeof scriptedRunner>> = { [GUARD_A]: a, [GUARD_B]: b };
+    const runners: Record<string, ReturnType<typeof scriptedRunner>> = {
+      [GUARD_A]: a,
+      [GUARD_B]: b,
+    };
     const feed = new MultiGuardFeed({ cap: 2, createFeed: (guard) => runners[guard]!.runner });
     feed.sync([source(GUARD_A, "Guard A"), source(GUARD_B, "Guard B")]);
 
@@ -158,7 +162,10 @@ describe("one guard failing does not blank the others", () => {
   test("a throwing runner is recorded as failed and contributes no events", async () => {
     const a = scriptedRunner(GUARD_A, [new Error("getEvents timed out")]);
     const b = scriptedRunner(GUARD_B, [{ events: [row(12)], latestLedger: 12 }]);
-    const runners: Record<string, ReturnType<typeof scriptedRunner>> = { [GUARD_A]: a, [GUARD_B]: b };
+    const runners: Record<string, ReturnType<typeof scriptedRunner>> = {
+      [GUARD_A]: a,
+      [GUARD_B]: b,
+    };
     const feed = new MultiGuardFeed({ cap: 2, createFeed: (guard) => runners[guard]!.runner });
     feed.sync([source(GUARD_A, "Guard A"), source(GUARD_B, "Guard B")]);
 
@@ -204,7 +211,10 @@ describe("one guard failing does not blank the others", () => {
   test("every guard failing still returns a page, with nothing answered", async () => {
     const a = scriptedRunner(GUARD_A, [new Error("down")]);
     const b = scriptedRunner(GUARD_B, [new Error("also down")]);
-    const runners: Record<string, ReturnType<typeof scriptedRunner>> = { [GUARD_A]: a, [GUARD_B]: b };
+    const runners: Record<string, ReturnType<typeof scriptedRunner>> = {
+      [GUARD_A]: a,
+      [GUARD_B]: b,
+    };
     const feed = new MultiGuardFeed({ cap: 2, createFeed: (guard) => runners[guard]!.runner });
     feed.sync([source(GUARD_A, "Guard A"), source(GUARD_B, "Guard B")]);
 
@@ -325,7 +335,10 @@ describe("boundaries", () => {
   test("a sync between rounds moves the listener set the next round polls", async () => {
     const a = scriptedRunner(GUARD_A, [{ latestLedger: 1 }, { latestLedger: 2 }]);
     const b = scriptedRunner(GUARD_B, [{ latestLedger: 9 }]);
-    const runners: Record<string, ReturnType<typeof scriptedRunner>> = { [GUARD_A]: a, [GUARD_B]: b };
+    const runners: Record<string, ReturnType<typeof scriptedRunner>> = {
+      [GUARD_A]: a,
+      [GUARD_B]: b,
+    };
     const feed = new MultiGuardFeed({ cap: 1, createFeed: (guard) => runners[guard]!.runner });
 
     const one = [source(GUARD_A, "Guard A")];
