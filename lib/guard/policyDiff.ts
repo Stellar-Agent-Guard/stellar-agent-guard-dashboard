@@ -1,7 +1,5 @@
 import type { PolicyConfig } from "stellar-agent-guard-sdk";
 
-export interface PolicyDiffOptions {}
-
 export interface DiffEntry {
   field: keyof PolicyConfig;
   oldValue: any;
@@ -147,7 +145,9 @@ export function comparePolicyProfiles(
   profileB: PolicyProfile,
 ): PolicyProfileComparison {
   const diff = computePolicyDiff(profileA.config, profileB.config);
-  const changedEntries = diff.entries.filter((entry) => entry.status !== "unchanged");
+  const changedEntries = diff.entries.filter(
+    (entry) => entry.status !== "unchanged",
+  );
 
   const netA = profileA.network?.trim() || "";
   const netB = profileB.network?.trim() || "";
