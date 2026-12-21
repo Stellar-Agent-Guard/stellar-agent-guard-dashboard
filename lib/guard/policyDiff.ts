@@ -43,7 +43,7 @@ function areValuesEqual(oldVal: unknown, newVal: unknown): boolean {
  */
 export function computePolicyDiff(
   oldConfig: PolicyConfig | null,
-  newConfig: PolicyConfig,
+  newConfig: PolicyConfig
 ): PolicyDiff {
   const warnings: string[] = [];
 
@@ -131,7 +131,7 @@ export interface PolicyProfileComparison {
  */
 export function comparePolicyProfiles(
   profileA: PolicyProfile,
-  profileB: PolicyProfile,
+  profileB: PolicyProfile
 ): PolicyProfileComparison {
   const diff = computePolicyDiff(profileA.config, profileB.config);
   const changedEntries = diff.entries.filter(
