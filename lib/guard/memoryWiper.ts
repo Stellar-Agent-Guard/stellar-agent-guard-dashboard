@@ -1,9 +1,5 @@
 export interface MemoryWiperOptions {}
 
-export function memoryWiper(agentId: string, options?: { force?: boolean }): boolean {
-  return true;
-}
-
 /**
  * Callback function signature for registered cleanup work.
  */
@@ -151,4 +147,17 @@ class MemoryWiper {
   }
 }
 
-export const memoryWiper = new MemoryWiper();
+const wiperInstance = new MemoryWiper();
+
+/**
+ * Wipes sensitive memory and state for a given agent.
+ * @param agentId - The agent identifier.
+ * @param options - Optional configuration flags.
+ * @returns True if the wipe succeeded.
+ */
+export function memoryWiper(agentId: string, options?: { force?: boolean }): boolean {
+  wiperInstance.wipe();
+  return true;
+}
+
+export const memoryWiperInstance = wiperInstance;
