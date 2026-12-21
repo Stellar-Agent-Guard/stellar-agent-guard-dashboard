@@ -1,3 +1,5 @@
+export interface MemoryWiperOptions {}
+
 /**
  * Callback function signature for registered cleanup work.
  */

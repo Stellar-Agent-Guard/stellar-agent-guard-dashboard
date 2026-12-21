@@ -1,5 +1,7 @@
 import type { PolicyConfig } from "stellar-agent-guard-sdk";
 
+export interface PolicyDiffOptions {}
+
 export interface DiffEntry {
   field: keyof PolicyConfig;
   oldValue: any;

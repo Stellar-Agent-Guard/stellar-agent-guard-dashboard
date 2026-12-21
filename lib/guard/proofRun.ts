@@ -1,3 +1,5 @@
+export interface ProofRunOptions {}
+
 /**
  * The machine-readable shape a Phase 3 proof run emits, and the two-tier rule for
  * deciding whether a re-run "matches" the committed record.
