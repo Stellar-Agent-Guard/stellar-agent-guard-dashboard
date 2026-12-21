@@ -329,7 +329,22 @@ describe("additional feed subscription guards", () => {
           async pollOnce() {
             n += 1;
             if (n === 1) {
-              return { events: [], cursor: "c", latestLedger: 10, gaps: { lost: [{ fromLedger: 1, toLedger: 2 }], unsettled: { fromLedger: 8, toLedger: 9 } } };
+              return {
+                events: [],
+                cursor: "c",
+                latestLedger: 10,
+                gaps: {
+                  lost: [
+                    { reason: "history_pruned" as const, fromLedger: 1, toLedger: 2, detectedAtLedger: 10 },
+                  ],
+                  unsettled: {
+                    reason: "cursor_regressed" as const,
+                    fromLedger: 8,
+                    toLedger: 9,
+                    detectedAtLedger: 10,
+                  },
+                },
+              };
             }
             throw new Error("temporary rpc failure");
           },
