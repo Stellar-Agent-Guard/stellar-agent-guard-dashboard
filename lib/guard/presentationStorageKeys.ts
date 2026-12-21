@@ -12,8 +12,28 @@
  * Adding a key here is only correct when the module that owns it is otherwise
  * unreachable from `storage.ts`. Behaviour-bearing keys stay where they are.
  */
+/** Storage key for the operator's theme preference (`"light"` / `"dark"`). */
 export const THEME_STORAGE_KEY = "theme";
+
+/** Storage key for whether the sidebar is collapsed (`"true"` / `"false"`). */
 export const SIDEBAR_COLLAPSED_STORAGE_KEY = "sidebar-collapsed";
 
 /** Storage key for the remembered fleet view. Versioned so a shape change cannot be misread. */
 export const FLEET_VIEW_STORAGE_KEY = "stellar-agent-guard-dashboard.fleet-view.v1";
+
+/**
+ * The presentation keys defined in this leaf module, in one list.
+ *
+ * This is deliberately not the console's full presentation-key inventory —
+ * that lives in `storage.ts`, which also lists keys owned by modules on the
+ * import loop. This list covers only the keys above, so a new leaf key is
+ * added in exactly one place. The order is stable: theme, sidebar, fleet view.
+ */
+export const LEAF_PRESENTATION_STORAGE_KEYS = [
+  THEME_STORAGE_KEY,
+  SIDEBAR_COLLAPSED_STORAGE_KEY,
+  FLEET_VIEW_STORAGE_KEY,
+] as const;
+
+/** One of the leaf presentation storage keys above. */
+export type LeafPresentationStorageKey = (typeof LEAF_PRESENTATION_STORAGE_KEYS)[number];

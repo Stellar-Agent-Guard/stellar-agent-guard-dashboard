@@ -48,6 +48,119 @@ export interface AuditReport {
   reads: AuditReportRead[];
 }
 
+type SnapshotPolicy = Extract<GuardSnapshot["policy"], { ok: true }>["value"];
+type SnapshotStatus = Extract<GuardSnapshot["status"], { ok: true }>["value"];
+
+/**
+ * Describe one section read for the report's provenance list.
+ *
+ * @param label - Human-readable section name.
+ * @param key - Stable section key.
+ * @param result - The section's read result.
+ * @param fallbackReadAt - Batch timestamp used when the read has none of its own.
+ * @param empty - Whether a successful read legitimately returned nothing.
+ * @returns The provenance entry, with failures redacted and untimestamped.
+ */
+function sectionRead(
+  label: string,
+  key: AuditReportSectionKey,
+  result: { ok: true; readAt?: string } | { ok: false; error: string },
+  fallbackReadAt: string,
+  empty = false,
+): AuditReportRead {
+  if (!result.ok) {
+    return { key, label, state: "failed", readAt: null, detail: redactDiagnostics(result.error) };
+  }
+  return {
+    key,
+    label,
+    state: empty ? "empty" : "read",
+    readAt: result.readAt ?? fallbackReadAt,
+    detail: empty ? "The read succeeded and returned no entry." : null,
+  };
+}
+
+/**
+ * Provenance for every section of a snapshot, in report order.
+ *
+ * @param snapshot - The guard snapshot the report is compiled from.
+ * @returns One entry per section: status, policy, window, identity.
+ */
+function reportReads(snapshot: GuardSnapshot): AuditReportRead[] {
+  const at = snapshot.fetchedAt;
+  return [
+    sectionRead("Contract status()", "status", snapshot.status, at),
+    sectionRead(
+      "Installed policy()",
+      "policy",
+      snapshot.policy,
+      at,
+      snapshot.policy.ok && snapshot.policy.value === null,
+    ),
+    sectionRead(
+      "Rolling spend window",
+      "window",
+      snapshot.window,
+      at,
+      snapshot.window.ok && snapshot.window.value === null,
+    ),
+    sectionRead("WASM bytecode identity", "identity", snapshot.identity, at),
+  ];
+}
+
+/**
+ * The report's allowlist view of a policy read.
+ *
+ * A failed read yields `null` lists — never empty ones, which would claim
+ * nothing is allowed — while a successful read with no policy yields empty
+ * lists, because default-deny really does allow nothing.
+ *
+ * @param snapshot - The guard snapshot the report is compiled from.
+ * @param policy - The installed policy, or `null` when none is installed / read failed.
+ * @returns Asset, recipient and protocol allowlists plus the read state.
+ */
+function allowlistsFor(snapshot: GuardSnapshot, policy: SnapshotPolicy): AuditReport["allowlists"] {
+  if (!snapshot.policy.ok) {
+    return { assets: null, recipients: null, protocols: null, state: "failed" };
+  }
+  if (!policy) {
+    return { assets: [], recipients: [], protocols: [], state: "read" };
+  }
+  return {
+    assets: policy.assets,
+    recipients: policy.allow_any_recipient ? ["* (Any)"] : policy.recipients,
+    protocols: policy.protocols.map(
+      (protocol) =>
+        `${protocol.contract} ${protocol.fns ? `(${protocol.fns.join(", ")})` : "(Any)"}`,
+    ),
+    state: "read",
+  };
+}
+
+/**
+ * Dead-man-switch status word for a status read.
+ *
+ * @param status - The guard status, or `null` when unavailable.
+ * @returns `"FIRED"`, `"EXPIRED"`, `"OK"`, or `"UNKNOWN"` without a status.
+ */
+function dmsStatusFor(status: SnapshotStatus | null): IncidentSummary["dmsStatus"] {
+  if (!status) return "UNKNOWN";
+  if (isDeadManFrozen(status)) return "FIRED";
+  return status.heartbeat_expired ? "EXPIRED" : "OK";
+}
+
+/**
+ * Compile the printable audit report for one guard snapshot.
+ *
+ * Every section states its own provenance: a failed read is reported as
+ * unavailable, never replaced with a default that looks like a live value.
+ *
+ * @param snapshot - The guard snapshot to report on.
+ * @param networkName - Human-readable network name.
+ * @param adminKey - The admin address shown on the report.
+ * @param options - Optional network passphrase and capture timestamp override.
+ * @returns The compiled report, ready to render or print.
+ */
 export function compilePrintReport(
   snapshot: GuardSnapshot,
   networkName: string,
@@ -57,94 +170,24 @@ export function compilePrintReport(
   const policy = snapshot.policy.ok ? snapshot.policy.value : null;
   const status = snapshot.status.ok ? snapshot.status.value : null;
   const identity = snapshot.identity.ok ? snapshot.identity.value : null;
-  const capturedAt = options.capturedAt ?? new Date().toISOString();
-  const readAt = snapshot.fetchedAt;
 
-  const failed = (label: string, key: AuditReportSectionKey, error: string): AuditReportRead => ({
-    key,
-    label,
-    state: "failed",
-    readAt: null,
-    detail: redactDiagnostics(error),
-  });
-  const read = (
-    label: string,
-    key: AuditReportSectionKey,
-    result: { ok: true; value: unknown; readAt?: string },
-    empty = false,
-  ): AuditReportRead => ({
-    key,
-    label,
-    state: empty ? "empty" : "read",
-    readAt: result.readAt ?? readAt,
-    detail: empty ? "The read succeeded and returned no entry." : null,
-  });
-
-  const reads: AuditReportRead[] = [];
-  reads.push(
-    snapshot.status.ok
-      ? read("Contract status()", "status", snapshot.status)
-      : failed("Contract status()", "status", snapshot.status.error),
-  );
-  reads.push(
-    snapshot.policy.ok
-      ? read("Installed policy()", "policy", snapshot.policy, snapshot.policy.value === null)
-      : failed("Installed policy()", "policy", snapshot.policy.error),
-  );
-  reads.push(
-    snapshot.window.ok
-      ? read("Rolling spend window", "window", snapshot.window, snapshot.window.value === null)
-      : failed("Rolling spend window", "window", snapshot.window.error),
-  );
-  reads.push(
-    snapshot.identity.ok
-      ? read("WASM bytecode identity", "identity", snapshot.identity)
-      : failed("WASM bytecode identity", "identity", snapshot.identity.error),
-  );
-
-  const policyFailed = !snapshot.policy.ok;
   return {
     contractId: snapshot.guard,
     bytecodeHash: snapshot.identity.ok
       ? (identity?.reportedWasmHash ?? "Not reported by the ledger")
       : "Unavailable — the WASM identity read failed",
-    policyRules: policyFailed
+    policyRules: !snapshot.policy.ok
       ? "Unavailable — the policy read failed"
       : policy
         ? describePolicy(policy)
         : "No policy installed (default-deny)",
-    allowlists: {
-      assets: snapshot.policy.ok ? (policy ? policy.assets : []) : null,
-      recipients: snapshot.policy.ok
-        ? policy
-          ? policy.allow_any_recipient
-            ? ["* (Any)"]
-            : policy.recipients
-          : []
-        : null,
-      protocols: snapshot.policy.ok
-        ? policy
-          ? policy.protocols.map(
-              (p) => `${p.contract} ${p.fns ? `(${p.fns.join(", ")})` : "(Any)"}`,
-            )
-          : []
-        : null,
-      state: snapshot.policy.ok ? "read" : "failed",
-    },
+    allowlists: allowlistsFor(snapshot, policy),
     adminKey,
-    dmsStatus: snapshot.status.ok
-      ? status
-        ? isDeadManFrozen(status)
-          ? "FIRED"
-          : status.heartbeat_expired
-            ? "EXPIRED"
-            : "OK"
-        : "UNKNOWN"
-      : "Unavailable — the status read failed",
+    dmsStatus: snapshot.status.ok ? dmsStatusFor(status) : "Unavailable — the status read failed",
     network: networkName,
     networkPassphrase: options.networkPassphrase ?? "",
-    capturedAt,
-    reads,
+    capturedAt: options.capturedAt ?? new Date().toISOString(),
+    reads: reportReads(snapshot),
   };
 }
 
@@ -170,6 +213,14 @@ export interface IncidentSummary {
   readErrors: string[];
 }
 
+/**
+ * Compile the incident handoff summary for a snapshot (or its absence).
+ *
+ * @param snapshot - The latest guard snapshot, or `null` when no read succeeded.
+ * @param networkName - Human-readable network name.
+ * @param options - Optional transaction hash and read-freshness overrides.
+ * @returns The summary, containing no credential material.
+ */
 export function compileIncidentSummary(
   snapshot: GuardSnapshot | null,
   networkName: string,
@@ -195,13 +246,7 @@ export function compileIncidentSummary(
     network: networkName,
     guardAddress: snapshot?.guard ?? "Unknown",
     freezeStatus: status ? (status.admin_frozen ? "frozen" : "clear") : "unknown",
-    dmsStatus: status
-      ? isDeadManFrozen(status)
-        ? "FIRED"
-        : status.heartbeat_expired
-          ? "EXPIRED"
-          : "OK"
-      : "UNKNOWN",
+    dmsStatus: dmsStatusFor(status),
     lastRead: options?.lastSuccessfulRead ?? (snapshot ? new Date().toISOString() : null),
     policyInstalled: !!policy,
     readErrors: errors,
@@ -214,6 +259,12 @@ export function compileIncidentSummary(
   return result;
 }
 
+/**
+ * Render an incident summary as plain text for pasting into a handoff.
+ *
+ * @param summary - The compiled incident summary.
+ * @returns The multi-line text form, ending with the exclusion note.
+ */
 export function formatIncidentSummary(summary: IncidentSummary): string {
   const lines: string[] = [
     `=== ${summary.label} ===`,
@@ -414,6 +465,15 @@ function receiptTransaction(label: string, result: InvokeResult): DeploymentRece
   }
 }
 
+/**
+ * Build one verification check entry.
+ *
+ * @param id - Stable check id.
+ * @param label - Human-readable check name.
+ * @param status - Where the check landed.
+ * @param detail - Operator-readable explanation.
+ * @returns The check entry.
+ */
 function check(
   id: ReceiptCheckId,
   label: string,
@@ -423,8 +483,275 @@ function check(
   return { id, label, status, detail };
 }
 
+/**
+ * The identity a live read observed, if it succeeded.
+ *
+ * @param read - The post-deploy read, or `null` when it never happened.
+ * @returns The observed identity, or `null` for a missing/failed read.
+ */
 function observed(read: ReadResult<WasmIdentity> | null): WasmIdentity | null {
   return read !== null && read.ok ? read.value : null;
+}
+
+/**
+ * Check: was a plausible contract address predicted before signing?
+ *
+ * @param predictedAddress - The locally computed address.
+ * @returns The predicted-address check.
+ */
+function predictedAddressCheck(predictedAddress: string): DeploymentReceiptCheck {
+  return looksLikeContractAddress(predictedAddress)
+    ? check(
+        "predicted-address",
+        "Predicted address",
+        "verified",
+        `The address was computed from the deployer and salt before signing: ${predictedAddress}.`,
+      )
+    : check(
+        "predicted-address",
+        "Predicted address",
+        "unavailable",
+        "No valid contract address was predicted, so the deploy could not have targeted one.",
+      );
+}
+
+/**
+ * Check: what did the create transaction do?
+ *
+ * Only a submitted create verifies; exported, ambiguous and cancelled creates
+ * are `unavailable` (nothing proven on chain), while refused/rejected creates
+ * are `failed`.
+ *
+ * @param createStep - The deploy's create step, if it was recorded.
+ * @returns The contract-created check.
+ */
+function createTransactionCheck(
+  createStep: DeploymentReceiptInput["steps"][number] | undefined,
+): DeploymentReceiptCheck {
+  if (!createStep) {
+    return check(
+      "contract-created",
+      "Create transaction",
+      "unavailable",
+      "No create transaction was recorded; the deploy did not reach the chain.",
+    );
+  }
+  const result = createStep.result;
+  switch (result.kind) {
+    case "submitted":
+      return check(
+        "contract-created",
+        "Create transaction",
+        "verified",
+        `The network accepted the create transaction ${result.hash}${
+          result.ledger === null ? "" : ` in ledger ${result.ledger}`
+        }.`,
+      );
+    case "exported":
+      return check(
+        "contract-created",
+        "Create transaction",
+        "unavailable",
+        "The create transaction was exported unsigned; nothing was broadcast.",
+      );
+    case "ambiguous":
+      return check(
+        "contract-created",
+        "Create transaction",
+        "unavailable",
+        redactDiagnostics(
+          `The create transaction was broadcast and the network never reported an outcome, ` +
+            `so whether it landed is unknown: ${result.detail}`,
+        ),
+      );
+    case "cancelled":
+      return check(
+        "contract-created",
+        "Create transaction",
+        "unavailable",
+        "The create signature was declined in the wallet; nothing was broadcast.",
+      );
+    case "refused":
+      return check(
+        "contract-created",
+        "Create transaction",
+        "failed",
+        redactDiagnostics(
+          `The create transaction was refused before broadcast (${result.stage}): ${result.detail}`,
+        ),
+      );
+    case "failed":
+      return check(
+        "contract-created",
+        "Create transaction",
+        "failed",
+        redactDiagnostics(`The create transaction was broadcast and rejected: ${result.detail}`),
+      );
+  }
+}
+
+/**
+ * Check: was the deployed instance read back live?
+ *
+ * @param input - The receipt input carrying the read and addresses.
+ * @returns The live-read check.
+ */
+function liveReadCheck(input: DeploymentReceiptInput): DeploymentReceiptCheck {
+  if (input.read === null) {
+    return check(
+      "live-read",
+      "Post-deploy read",
+      "unavailable",
+      "The deployed instance was never read back, so nothing about its bytecode is claimed.",
+    );
+  }
+  if (input.read.ok) {
+    return check(
+      "live-read",
+      "Post-deploy read",
+      "verified",
+      `The instance at ${input.deployedAddress ?? input.predictedAddress} was read live and returned its identity.`,
+    );
+  }
+  return check(
+    "live-read",
+    "Post-deploy read",
+    "failed",
+    redactDiagnostics(`Reading the deployed instance failed: ${input.read.error}`),
+  );
+}
+
+/**
+ * Checks comparing the live-read identity against the pinned artifact.
+ *
+ * Without a live identity every comparison is `unavailable`, never a pass.
+ *
+ * @param identity - The observed WASM identity, or `null` without a live read.
+ * @param pinned - The pinned artifact hash and byte length.
+ * @returns The artifact-hash, artifact-length and ledger-hash checks, in order.
+ */
+function artifactChecks(
+  identity: WasmIdentity | null,
+  pinned: DeploymentReceiptInput["pinned"],
+): DeploymentReceiptCheck[] {
+  if (identity === null) {
+    return [
+      check(
+        "artifact-hash",
+        "Artifact hash",
+        "unavailable",
+        "There is no live bytecode hash to compare with the pin.",
+      ),
+      check(
+        "artifact-length",
+        "Artifact length",
+        "unavailable",
+        "There is no live byte length to compare with the pin.",
+      ),
+      check(
+        "ledger-hash",
+        "Ledger-declared hash",
+        "unavailable",
+        "The instance's declared WASM hash was not read.",
+      ),
+    ];
+  }
+  return [
+    identity.fetchedSha256 === pinned.hash
+      ? check(
+          "artifact-hash",
+          "Artifact hash",
+          "verified",
+          `The fetched bytecode hashes to the pinned ${pinned.hash}.`,
+        )
+      : check(
+          "artifact-hash",
+          "Artifact hash",
+          "failed",
+          `The fetched bytecode hashes to ${identity.fetchedSha256}, not the pinned ${pinned.hash}.`,
+        ),
+    identity.bytes === pinned.bytes
+      ? check(
+          "artifact-length",
+          "Artifact length",
+          "verified",
+          `The fetched bytecode is ${identity.bytes} bytes, matching the pin.`,
+        )
+      : check(
+          "artifact-length",
+          "Artifact length",
+          "failed",
+          `The fetched bytecode is ${identity.bytes} bytes, not the pinned ${pinned.bytes}.`,
+        ),
+    identity.reportedWasmHash === pinned.hash
+      ? check(
+          "ledger-hash",
+          "Ledger-declared hash",
+          "verified",
+          "The ledger declares the same WASM hash this build pins.",
+        )
+      : identity.reportedWasmHash === null
+        ? check(
+            "ledger-hash",
+            "Ledger-declared hash",
+            "unavailable",
+            "The instance did not report a WASM hash, so this check could not be made.",
+          )
+        : check(
+            "ledger-hash",
+            "Ledger-declared hash",
+            "failed",
+            `The ledger declares ${identity.reportedWasmHash}, not the pinned ${pinned.hash}.`,
+          ),
+  ];
+}
+
+/**
+ * Derive the overall verification outcome from the checks and the live read.
+ *
+ * The live read alone decides: without a successful read matching the pin by
+ * hash and length, `verified` stays false even when every transaction was
+ * submitted.
+ *
+ * @param input - The receipt input carrying the read.
+ * @param checks - The compiled verification checks.
+ * @returns The overall status and its operator-readable summary.
+ */
+function verificationOutcome(
+  input: DeploymentReceiptInput,
+  checks: DeploymentReceiptCheck[],
+): { status: ReceiptCheckStatus; summary: string } {
+  const byId = (id: ReceiptCheckId) => checks.find((entry) => entry.id === id);
+  if (input.read === null) {
+    const status = byId("contract-created")?.status === "failed" ? "failed" : "unavailable";
+    return {
+      status,
+      summary:
+        status === "failed"
+          ? "The deploy did not complete, and the new instance was never read, so no verification is claimed."
+          : "The deploy stopped before the post-deploy read, so no verification is claimed.",
+    };
+  }
+  if (!input.read.ok) {
+    return {
+      status: "unavailable",
+      summary: "The post-deploy read failed, so no verification is claimed.",
+    };
+  }
+  if (
+    byId("artifact-hash")?.status === "verified" &&
+    byId("artifact-length")?.status === "verified"
+  ) {
+    return {
+      status: "verified",
+      summary:
+        "A live read of the deployed instance matched the pinned artifact by hash and length.",
+    };
+  }
+  return {
+    status: "failed",
+    summary: "A contract exists at the target address, but it does not match the pinned artifact.",
+  };
 }
 
 /**
@@ -434,230 +761,27 @@ function observed(read: ReadResult<WasmIdentity> | null): WasmIdentity | null {
  * fact failed, not just that something did. The overall status is derived from
  * the live read alone: without a successful read, `verified` stays false even
  * when every transaction was submitted.
+ *
+ * @param input - The deploy facts: addresses, pin, live read and recorded steps.
+ * @returns The deployment verification receipt.
  */
 export function compileDeploymentReceipt(input: DeploymentReceiptInput): DeploymentReceipt {
-  const capturedAt = input.capturedAt ?? new Date().toISOString();
   const identity = observed(input.read);
   const createStep = input.steps.find((step) => step.label.startsWith(CREATE_STEP_PREFIX));
-
-  const checks: DeploymentReceiptCheck[] = [];
-
-  checks.push(
-    looksLikeContractAddress(input.predictedAddress)
-      ? check(
-          "predicted-address",
-          "Predicted address",
-          "verified",
-          `The address was computed from the deployer and salt before signing: ${input.predictedAddress}.`,
-        )
-      : check(
-          "predicted-address",
-          "Predicted address",
-          "unavailable",
-          "No valid contract address was predicted, so the deploy could not have targeted one.",
-        ),
-  );
-
-  if (!createStep) {
-    checks.push(
-      check(
-        "contract-created",
-        "Create transaction",
-        "unavailable",
-        "No create transaction was recorded; the deploy did not reach the chain.",
-      ),
-    );
-  } else if (createStep.result.kind === "submitted") {
-    checks.push(
-      check(
-        "contract-created",
-        "Create transaction",
-        "verified",
-        `The network accepted the create transaction ${createStep.result.hash}${
-          createStep.result.ledger === null ? "" : ` in ledger ${createStep.result.ledger}`
-        }.`,
-      ),
-    );
-  } else if (createStep.result.kind === "exported") {
-    checks.push(
-      check(
-        "contract-created",
-        "Create transaction",
-        "unavailable",
-        "The create transaction was exported unsigned; nothing was broadcast.",
-      ),
-    );
-  } else if (createStep.result.kind === "ambiguous") {
-    checks.push(
-      check(
-        "contract-created",
-        "Create transaction",
-        "unavailable",
-        redactDiagnostics(
-          `The create transaction was broadcast and the network never reported an outcome, ` +
-            `so whether it landed is unknown: ${createStep.result.detail}`,
-        ),
-      ),
-    );
-  } else if (createStep.result.kind === "cancelled") {
-    checks.push(
-      check(
-        "contract-created",
-        "Create transaction",
-        "unavailable",
-        "The create signature was declined in the wallet; nothing was broadcast.",
-      ),
-    );
-  } else {
-    checks.push(
-      check(
-        "contract-created",
-        "Create transaction",
-        "failed",
-        redactDiagnostics(
-          createStep.result.kind === "refused"
-            ? `The create transaction was refused before broadcast (${createStep.result.stage}): ${createStep.result.detail}`
-            : `The create transaction was broadcast and rejected: ${createStep.result.detail}`,
-        ),
-      ),
-    );
-  }
-
-  if (input.read === null) {
-    checks.push(
-      check(
-        "live-read",
-        "Post-deploy read",
-        "unavailable",
-        "The deployed instance was never read back, so nothing about its bytecode is claimed.",
-      ),
-    );
-  } else if (input.read.ok) {
-    checks.push(
-      check(
-        "live-read",
-        "Post-deploy read",
-        "verified",
-        `The instance at ${input.deployedAddress ?? input.predictedAddress} was read live and returned its identity.`,
-      ),
-    );
-  } else {
-    checks.push(
-      check(
-        "live-read",
-        "Post-deploy read",
-        "failed",
-        redactDiagnostics(`Reading the deployed instance failed: ${input.read.error}`),
-      ),
-    );
-  }
-
-  checks.push(
-    identity === null
-      ? check(
-          "artifact-hash",
-          "Artifact hash",
-          "unavailable",
-          "There is no live bytecode hash to compare with the pin.",
-        )
-      : identity.fetchedSha256 === input.pinned.hash
-        ? check(
-            "artifact-hash",
-            "Artifact hash",
-            "verified",
-            `The fetched bytecode hashes to the pinned ${input.pinned.hash}.`,
-          )
-        : check(
-            "artifact-hash",
-            "Artifact hash",
-            "failed",
-            `The fetched bytecode hashes to ${identity.fetchedSha256}, not the pinned ${input.pinned.hash}.`,
-          ),
-  );
-
-  checks.push(
-    identity === null
-      ? check(
-          "artifact-length",
-          "Artifact length",
-          "unavailable",
-          "There is no live byte length to compare with the pin.",
-        )
-      : identity.bytes === input.pinned.bytes
-        ? check(
-            "artifact-length",
-            "Artifact length",
-            "verified",
-            `The fetched bytecode is ${identity.bytes} bytes, matching the pin.`,
-          )
-        : check(
-            "artifact-length",
-            "Artifact length",
-            "failed",
-            `The fetched bytecode is ${identity.bytes} bytes, not the pinned ${input.pinned.bytes}.`,
-          ),
-  );
-
-  checks.push(
-    identity === null
-      ? check(
-          "ledger-hash",
-          "Ledger-declared hash",
-          "unavailable",
-          "The instance's declared WASM hash was not read.",
-        )
-      : identity.reportedWasmHash === input.pinned.hash
-        ? check(
-            "ledger-hash",
-            "Ledger-declared hash",
-            "verified",
-            "The ledger declares the same WASM hash this build pins.",
-          )
-        : identity.reportedWasmHash === null
-          ? check(
-              "ledger-hash",
-              "Ledger-declared hash",
-              "unavailable",
-              "The instance did not report a WASM hash, so this check could not be made.",
-            )
-          : check(
-              "ledger-hash",
-              "Ledger-declared hash",
-              "failed",
-              `The ledger declares ${identity.reportedWasmHash}, not the pinned ${input.pinned.hash}.`,
-            ),
-  );
-
-  const hashCheck = checks.find((entry) => entry.id === "artifact-hash");
-  const lengthCheck = checks.find((entry) => entry.id === "artifact-length");
-  const createCheck = checks.find((entry) => entry.id === "contract-created");
-
-  let status: ReceiptCheckStatus;
-  let summary: string;
-  if (input.read === null) {
-    status = createCheck?.status === "failed" ? "failed" : "unavailable";
-    summary =
-      status === "failed"
-        ? "The deploy did not complete, and the new instance was never read, so no verification is claimed."
-        : "The deploy stopped before the post-deploy read, so no verification is claimed.";
-  } else if (!input.read.ok) {
-    status = "unavailable";
-    summary = "The post-deploy read failed, so no verification is claimed.";
-  } else if (hashCheck?.status === "verified" && lengthCheck?.status === "verified") {
-    status = "verified";
-    summary =
-      "A live read of the deployed instance matched the pinned artifact by hash and length.";
-  } else {
-    status = "failed";
-    summary = "A contract exists at the target address, but it does not match the pinned artifact.";
-  }
+  const checks = [
+    predictedAddressCheck(input.predictedAddress),
+    createTransactionCheck(createStep),
+    liveReadCheck(input),
+    ...artifactChecks(identity, input.pinned),
+  ];
+  const { status, summary } = verificationOutcome(input, checks);
 
   return {
     kind: "stellar-agent-guard.deployment-receipt",
     schemaVersion: DEPLOYMENT_RECEIPT_SCHEMA_VERSION,
     generator: { name: "stellar-agent-guard-dashboard", provenance: "client-generated" },
     disclaimer: DEPLOYMENT_RECEIPT_DISCLAIMER,
-    capturedAt,
+    capturedAt: input.capturedAt ?? new Date().toISOString(),
     network: { name: input.network.name, passphrase: input.network.passphrase },
     addresses: { predicted: input.predictedAddress, deployed: input.deployedAddress },
     artifact: {
@@ -672,12 +796,22 @@ export function compileDeploymentReceipt(input: DeploymentReceiptInput): Deploym
   };
 }
 
-/** The receipt as a shareable, human-diffable JSON document. */
+/**
+ * The receipt as a shareable, human-diffable JSON document.
+ *
+ * @param receipt - The compiled deployment receipt.
+ * @returns Pretty-printed JSON with a trailing newline.
+ */
 export function formatDeploymentReceipt(receipt: DeploymentReceipt): string {
   return `${JSON.stringify(receipt, null, 2)}\n`;
 }
 
-/** A filename that identifies the network and address without a path separator. */
+/**
+ * A filename that identifies the network and address without a path separator.
+ *
+ * @param receipt - The compiled deployment receipt.
+ * @returns `deployment-receipt-<network>-<address-prefix>-<day>.json`, sanitized.
+ */
 export function deploymentReceiptFilename(receipt: DeploymentReceipt): string {
   const address = receipt.addresses.deployed ?? receipt.addresses.predicted;
   const day = receipt.capturedAt.slice(0, 10);
