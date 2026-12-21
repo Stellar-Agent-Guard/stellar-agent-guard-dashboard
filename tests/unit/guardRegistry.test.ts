@@ -8,15 +8,21 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   INSTANCE_LIMIT,
+  INSTANCE_REGISTRY_SCHEMA,
+  INSTANCE_REGISTRY_VERSION,
   INSTANCE_STORAGE_PREFIX,
   KNOWN_INSTANCES,
   KNOWN_INSTANCE_ADDED_AT,
   LEGACY_INSTANCE_STORAGE_KEY,
+  defaultGuard,
   defaultGuardLabel,
+  defaultInstance,
   findInstance,
   instanceStorageKey,
   isKnownInstance,
   loadInstances,
+  loadSavedInstances,
+  looksLikeContractAddress,
   rememberInstance,
   renameInstance,
   removeInstance,
@@ -731,5 +737,136 @@ describe("registry backup contents and restore conflicts (issue #481)", () => {
         "the merge is cut after the captured entries, so the newest saves are the ones lost",
       );
     }
+  });
+});
+
+// ── Characterization tests (#731) ───────────────────────────────────────────
+
+describe("instance.ts characterization edge cases (#731)", () => {
+  it("defaultInstance and defaultGuard match the first known instance", () => {
+    assert.deepEqual(defaultInstance(), KNOWN_INSTANCES[0]);
+    assert.equal(defaultGuard(), KNOWN_INSTANCES[0]!.guard);
+  });
+
+  it("defaultGuardLabel formats a 6-char prefix and 4-char suffix with an ellipsis", () => {
+    assert.equal(defaultGuardLabel(ADDED), `Guard ${ADDED.slice(0, 6)}…${ADDED.slice(-4)}`);
+  });
+
+  it("looksLikeContractAddress validates C-prefixed 56-char base32 strings with trimming", () => {
+    assert.equal(looksLikeContractAddress(ADDED), true);
+    assert.equal(looksLikeContractAddress(`  ${ADDED}\n`), true);
+    assert.equal(looksLikeContractAddress(""), false);
+    assert.equal(looksLikeContractAddress(`G${ADDED.slice(1)}`), false);
+    assert.equal(looksLikeContractAddress(ADDED.toLowerCase()), false);
+    assert.equal(looksLikeContractAddress(`${ADDED.slice(0, 55)}0`), false);
+    assert.equal(looksLikeContractAddress(`${ADDED.slice(0, 55)}8`), false);
+    assert.equal(looksLikeContractAddress(ADDED.slice(0, 55)), false);
+    assert.equal(looksLikeContractAddress(`${ADDED}A`), false);
+  });
+
+  it("rememberInstance falls back to defaultGuardLabel, updates existing label, and caps tail at INSTANCE_LIMIT", () => {
+    const storage = memoryStorage();
+    rememberInstance(` ${ADDED} `, "   ", { storage });
+    const first = findInstance(ADDED, { storage })!;
+    assert.equal(first.label, defaultGuardLabel(ADDED));
+    assert.equal(first.provenance, "Added from this browser.");
+
+    rememberInstance(ADDED, "  Updated  ", { storage });
+    const updated = findInstance(ADDED, { storage })!;
+    assert.equal(updated.label, "Updated");
+    assert.equal(updated.addedAt, first.addedAt);
+    assert.equal(updated.provenance, first.provenance);
+
+    for (let i = 0; i < INSTANCE_LIMIT; i += 1) {
+      rememberInstance(syntheticAddress(i), `S${i}`, { storage });
+    }
+    const saved = loadSavedInstances({ storage });
+    assert.equal(saved.length, INSTANCE_LIMIT);
+    assert.equal(
+      saved.some((entry) => entry.guard === ADDED),
+      false,
+      "oldest entry is trimmed when slicing last INSTANCE_LIMIT entries",
+    );
+  });
+
+  it("renameInstance ignores unknown guards and findInstance handles missing/known lookups", () => {
+    const storage = memoryStorage();
+    const before = renameInstance(ADDED, "Unknown", { storage });
+    assert.equal(before.length, KNOWN_INSTANCES.length);
+    assert.equal(findInstance(ADDED, { storage }), null);
+    assert.equal(findInstance(PHASE1, { storage })?.guard, PHASE1);
+  });
+
+  it("removeInstances skips storage writes on no-op selections and restoreInstances reports write failure", () => {
+    let writes = 0;
+    const countingStorage: StorageLike = {
+      getItem: () => null,
+      setItem: () => {
+        writes += 1;
+      },
+    };
+    const noop = removeInstances(["", PHASE1], { storage: countingStorage });
+    assert.deepEqual(noop, { ok: true, removed: [], instances: KNOWN_INSTANCES });
+    assert.equal(writes, 0);
+
+    const failingStorage: StorageLike = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+    };
+    const failedRestore = restoreInstances(
+      [
+        {
+          guard: ADDED,
+          label: "Restored",
+          network: "testnet",
+          addedAt: KNOWN_INSTANCE_ADDED_AT,
+          provenance: "backup",
+        },
+      ],
+      { storage: failingStorage },
+    );
+    assert.equal(failedRestore.ok, false);
+    assert.equal(failedRestore.restored, 0);
+  });
+
+  it("migrates valid v0/v1 payloads in place, deduplicates stored guards, and leaves future versions untouched", () => {
+    const key = instanceStorageKey("testnet");
+    const v0Storage = memoryStorage({
+      [key]: JSON.stringify([
+        { guard: ADDED, label: "First" },
+        { guard: ADDED, label: "Duplicate" },
+      ]),
+    });
+    const loaded = loadSavedInstances({ storage: v0Storage });
+    assert.deepEqual(
+      loaded.map((i) => [i.guard, i.label]),
+      [[ADDED, "First"]],
+    );
+    const migratedRaw = JSON.parse(v0Storage.dump()[key]!) as {
+      schema: string;
+      version: number;
+      data: GuardInstance[];
+    };
+    assert.equal(migratedRaw.schema, INSTANCE_REGISTRY_SCHEMA);
+    assert.equal(migratedRaw.version, INSTANCE_REGISTRY_VERSION);
+
+    const futurePayload = JSON.stringify({
+      schema: INSTANCE_REGISTRY_SCHEMA,
+      version: INSTANCE_REGISTRY_VERSION + 1,
+      data: [{ guard: ADDED, label: "Future" }],
+    });
+    const futureStorage = memoryStorage({ [key]: futurePayload });
+    assert.equal(loadInstances({ storage: futureStorage }).length, KNOWN_INSTANCES.length);
+    assert.equal(futureStorage.dump()[key], futurePayload);
+
+    const throwingStorage: StorageLike = {
+      getItem: () => {
+        throw new Error("SecurityError");
+      },
+      setItem: () => {},
+    };
+    assert.equal(loadInstances({ storage: throwingStorage }).length, KNOWN_INSTANCES.length);
   });
 });
