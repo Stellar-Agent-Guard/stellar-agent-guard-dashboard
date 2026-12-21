@@ -14,7 +14,7 @@ export interface PolicyDiff {
 
 /**
  * Serializes a value for diffing by converting any bigint to its string representation.
- * 
+ *
  * @param _k - The object key being inspected.
  * @param v - The value to serialize.
  * @returns The converted string for bigints or the original value.
@@ -60,10 +60,14 @@ export function computePolicyDiff(
     return { entries, warnings };
   }
 
-  const entries: DiffEntry[] = (Object.keys(newConfig) as Array<keyof PolicyConfig>).map((key) => {
+  const entries: DiffEntry[] = (
+    Object.keys(newConfig) as Array<keyof PolicyConfig>
+  ).map((key) => {
     const oldVal = oldConfig[key];
     const newVal = newConfig[key];
-    const status: DiffEntry["status"] = areValuesEqual(oldVal, newVal) ? "unchanged" : "modified";
+    const status: DiffEntry["status"] = areValuesEqual(oldVal, newVal)
+      ? "unchanged"
+      : "modified";
 
     return {
       field: key,
@@ -145,7 +149,9 @@ export function comparePolicyProfiles(
 
   const netA = profileA.network?.trim() || "";
   const netB = profileB.network?.trim() || "";
-  const networkMismatch = Boolean(netA && netB && netA.toLowerCase() !== netB.toLowerCase());
+  const networkMismatch = Boolean(
+    netA && netB && netA.toLowerCase() !== netB.toLowerCase(),
+  );
 
   let networkMismatchWarning: string | undefined;
   if (networkMismatch) {
