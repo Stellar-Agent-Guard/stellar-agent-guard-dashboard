@@ -1,6 +1,5 @@
 import type { PolicyConfig } from "stellar-agent-guard-sdk";
 
-
 /**
  * Side-by-side comparison result between two policy profiles.
  */
@@ -150,8 +149,3 @@ export interface PolicyProfile {
   config: PolicyConfig;
   description?: string;
 }
-
-/**
- * Side-by-side comparison result between two policy profiles.
- */
-
