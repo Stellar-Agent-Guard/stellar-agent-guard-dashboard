@@ -14,18 +14,14 @@ import type { PolicyConfig } from "stellar-agent-guard-sdk";
  */
 export function comparePolicyProfiles(
   profileA: PolicyProfile,
-  profileB: PolicyProfile
+  profileB: PolicyProfile,
 ): PolicyProfileComparison {
   const diff = computePolicyDiff(profileA.config, profileB.config);
-  const changedEntries = diff.entries.filter(
-    (entry) => entry.status !== "unchanged",
-  );
+  const changedEntries = diff.entries.filter((entry) => entry.status !== "unchanged");
 
   const netA = profileA.network?.trim() || "";
   const netB = profileB.network?.trim() || "";
-  const networkMismatch = Boolean(
-    netA && netB && netA.toLowerCase() !== netB.toLowerCase(),
-  );
+  const networkMismatch = Boolean(netA && netB && netA.toLowerCase() !== netB.toLowerCase());
 
   let networkMismatchWarning: string | undefined;
   if (networkMismatch) {
@@ -85,7 +81,7 @@ function areValuesEqual(oldVal: unknown, newVal: unknown): boolean {
  */
 export function computePolicyDiff(
   oldConfig: PolicyConfig | null,
-  newConfig: PolicyConfig
+  newConfig: PolicyConfig,
 ): PolicyDiff {
   const warnings: string[] = [];
 
@@ -99,14 +95,10 @@ export function computePolicyDiff(
     return { entries, warnings };
   }
 
-  const entries: DiffEntry[] = (
-    Object.keys(newConfig) as Array<keyof PolicyConfig>
-  ).map((key) => {
+  const entries: DiffEntry[] = (Object.keys(newConfig) as Array<keyof PolicyConfig>).map((key) => {
     const oldVal = oldConfig[key];
     const newVal = newConfig[key];
-    const status: DiffEntry["status"] = areValuesEqual(oldVal, newVal)
-      ? "unchanged"
-      : "modified";
+    const status: DiffEntry["status"] = areValuesEqual(oldVal, newVal) ? "unchanged" : "modified";
 
     return {
       field: key,
@@ -158,4 +150,3 @@ export interface PolicyProfileComparison {
   hasChanges: boolean;
   changeCount: number;
 }
-

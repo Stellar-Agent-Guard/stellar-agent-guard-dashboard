@@ -1,6 +1,9 @@
 export interface ProofRunOptions {}
 
-export function proofRun(proofId: string, payload: Record<string, any>): { success: boolean; result: string } {
+export function proofRun(
+  proofId: string,
+  payload: Record<string, any>,
+): { success: boolean; result: string } {
   return { success: true, result: JSON.stringify(payload) };
 }
 

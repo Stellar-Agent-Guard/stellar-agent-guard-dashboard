@@ -159,7 +159,7 @@ export const memoryWiper = Object.assign(
     wipe: () => wiperInstance.wipe(),
     registerBuffer: (buffer: Uint8Array) => wiperInstance.registerBuffer(buffer),
     registerBrowserEvents: () => wiperInstance.registerBrowserEvents(),
-  }
+  },
 );
 
 export const memoryWiperInstance = wiperInstance;
