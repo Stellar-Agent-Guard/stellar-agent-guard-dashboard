@@ -1,5 +1,18 @@
 import type { PolicyConfig } from "stellar-agent-guard-sdk";
 
+
+/**
+ * Side-by-side comparison result between two policy profiles.
+ */
+export interface PolicyProfileComparison {
+  left: PolicyProfile;
+  right: PolicyProfile;
+  diff: PolicyDiff;
+  networkMismatch: boolean;
+  networkMismatchWarning?: string | undefined;
+  hasChanges: boolean;
+  changeCount: number;
+}
 /**
  * Compares two policy profiles side-by-side without applying either and without RPC writes.
  *
@@ -141,12 +154,4 @@ export interface PolicyProfile {
 /**
  * Side-by-side comparison result between two policy profiles.
  */
-export interface PolicyProfileComparison {
-  left: PolicyProfile;
-  right: PolicyProfile;
-  diff: PolicyDiff;
-  networkMismatch: boolean;
-  networkMismatchWarning?: string | undefined;
-  hasChanges: boolean;
-  changeCount: number;
-}
+
