@@ -312,3 +312,139 @@ test("docs/export-schema.md documents the observed_at column with the rest of th
   assert.match(doc, /ISO-8601 UTC/i, "the doc states the UTC rule for exported times");
   assert.match(doc, /second precision/i, "and the precision those times are written at");
 });
+
+// ── Edge cases and boundaries (issue #708) ─────────────────────────────────
+
+test('ledger 0 exports as "0", not as an empty cell', () => {
+  assert.equal(eventToExportRow(ledgerEvent({ ledger: 0 }), GUARD).ledger, "0");
+});
+
+test("absent time and hash fields export as empty strings", () => {
+  const row = eventToExportRow(
+    ledgerEvent({ ledgerClosedAt: null, observedAt: null, transactionHash: null }),
+    GUARD,
+  );
+  assert.equal(row.ledger_closed_at, "");
+  assert.equal(row.observed_at, "");
+  assert.equal(row.transaction_hash, "");
+  assert.equal(
+    eventToExportRow(ledgerEvent({ ledgerClosedAt: "   " }), GUARD).ledger_closed_at,
+    "",
+  );
+});
+
+test("a blocked decision with no reason exports an empty reason pair", () => {
+  const row = eventToExportRow(
+    ledgerEvent({ decision: { result: "blocked", reason: null, source: "ledger" } }),
+    GUARD,
+  );
+  assert.equal(row.decision, "blocked");
+  assert.equal(row.reason, "");
+  assert.equal(row.reason_label, "");
+});
+
+test("the guard column is the caller's guard, not the event's contract id", () => {
+  const other = "COTHER".padEnd(56, "B");
+  const row = eventToExportRow(ledgerEvent({ contractId: other }), GUARD);
+  assert.equal(row.guard, GUARD);
+  assert.equal(eventToExportRow(ledgerEvent({ contractId: null }), GUARD).guard, GUARD);
+  assert.equal(eventToExportRow(ledgerEvent(), "").guard, "", "an empty guard is kept as given");
+});
+
+test("eventToExportRow does not mutate the event and is deterministic", () => {
+  const event = ledgerEvent({
+    decision: { result: "blocked", reason: "admin_frozen", source: "ledger" },
+  });
+  const snapshot = structuredClone(event);
+  const first = eventToExportRow(event, GUARD);
+  const second = eventToExportRow(event, GUARD);
+  assert.deepEqual(event, snapshot);
+  assert.deepEqual(first, second);
+});
+
+test("CSV quotes cells with line feeds and carriage returns, and leaves plain cells bare", () => {
+  const lf = eventsToCsv([ledgerEvent({ topic: "line\nbreak" })], GUARD);
+  assert.ok(lf.includes('"line\nbreak"'), "a line feed forces quoting");
+  const cr = eventsToCsv([ledgerEvent({ topic: "carriage\rreturn" })], GUARD);
+  assert.ok(cr.includes('"carriage\rreturn"'), "a carriage return forces quoting");
+  const plain = eventsToCsv([ledgerEvent({ topic: "event_auth_checked" })], GUARD);
+  assert.ok(!plain.includes('"'), "no cell of a plain row is quoted");
+});
+
+test("CSV quotes a guard containing a comma in every row", () => {
+  const csv = eventsToCsv([ledgerEvent(), ledgerEvent()], "a,b");
+  const rows = csv.slice(1).trimEnd().split("\n").slice(1);
+  assert.equal(rows.length, 2);
+  for (const row of rows) assert.ok(row.startsWith('1,"a,b",'), `row starts quoted: ${row}`);
+});
+
+test("CSV has one line per event plus the header, each with every column", () => {
+  const events = [ledgerEvent(), ledgerEvent({ ledger: 2 }), ledgerEvent({ ledger: 3 })];
+  const csv = eventsToCsv(events, GUARD);
+  assert.ok(csv.endsWith("\n"), "the file ends with a newline");
+  const lines = csv.slice(1).trimEnd().split("\n");
+  assert.equal(lines.length, events.length + 1);
+  for (const line of lines) assert.equal(line.split(",").length, EVENT_EXPORT_COLUMNS.length);
+});
+
+test("JSON rows match the CSV rows in content and order", () => {
+  const events = [
+    ledgerEvent({ ledger: 10 }),
+    ledgerEvent({ ledger: 11, kind: "heartbeat", topic: "heartbeat", decision: null }),
+  ];
+  const json = eventsToJson(events, GUARD);
+  assert.deepEqual(
+    json.rows,
+    events.map((event) => eventToExportRow(event, GUARD)),
+  );
+  assert.deepEqual(
+    json.rows.map((row) => row.ledger),
+    ["10", "11"],
+  );
+});
+
+test("the JSON columns list is a copy that cannot alter the export schema", () => {
+  const json = eventsToJson([], GUARD);
+  assert.notEqual(json.columns, EVENT_EXPORT_COLUMNS);
+  (json.columns as string[]).push("tampered");
+  assert.ok(!(EVENT_EXPORT_COLUMNS as readonly string[]).includes("tampered"));
+  assert.equal(eventsToJson([], GUARD).columns.length, EVENT_EXPORT_COLUMNS.length);
+});
+
+test("filename supports ndjson, a zero row count, and guards shorter than eight characters", () => {
+  const now = Date.parse("2026-09-24T10:00:00Z");
+  assert.equal(
+    exportFilename(GUARD, "ndjson", 0, now),
+    "guard-events-CAPADGEK-2026-09-24-0.ndjson",
+  );
+  assert.equal(exportFilename("CAB", "json", 3, now), "guard-events-CAB-2026-09-24-3.json");
+  assert.equal(exportFilename("", "csv", 1, now), "guard-events--2026-09-24-1.csv");
+});
+
+test("filename uses the UTC day at the edges of the day, whatever the host zone", () => {
+  const realTz = process.env.TZ;
+  try {
+    process.env.TZ = "Pacific/Kiritimati"; // UTC+14
+    assert.equal(
+      exportFilename(GUARD, "csv", 1, Date.parse("2026-09-24T23:59:59.999Z")),
+      "guard-events-CAPADGEK-2026-09-24-1.csv",
+    );
+    process.env.TZ = "Pacific/Pago_Pago"; // UTC-11
+    assert.equal(
+      exportFilename(GUARD, "csv", 1, Date.parse("2026-09-25T00:00:00Z")),
+      "guard-events-CAPADGEK-2026-09-25-1.csv",
+    );
+  } finally {
+    if (realTz === undefined) delete process.env.TZ;
+    else process.env.TZ = realTz;
+  }
+});
+
+test("filename defaults to the current time when none is passed", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2030-01-02T03:04:05Z") });
+  try {
+    assert.equal(exportFilename(GUARD, "csv", 7), "guard-events-CAPADGEK-2030-01-02-7.csv");
+  } finally {
+    t.mock.timers.reset();
+  }
+});

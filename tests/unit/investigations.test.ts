@@ -17,6 +17,7 @@ import {
   BOOKMARKS_STORAGE_BASE,
   BOOKMARK_CAP,
   bookmarkBucketFor,
+  bookmarkFromEvent,
   buildTimeline,
   loadBookmarks,
   mergeBookmarks,
@@ -466,5 +467,125 @@ describe("bookmarks per guard bucket", () => {
     assert.equal(kept?.ledger, null);
     assert.equal(kept?.transactionHash, null);
     assert.equal(kept?.bookmarkedAt, "2026-02-01T00:00:00.000Z");
+  });
+});
+
+// ── Characterization tests (#732) ───────────────────────────────────────────
+
+describe("investigations characterization edge cases (#732)", () => {
+  it("bookmarkFromEvent maps defaults and nullables cleanly", () => {
+    const bare = {
+      id: "diag:bare",
+      kind: "auth_checked",
+      topic: GUARD_EVENT_TOPICS.authChecked,
+      source: "diagnostic",
+    } as unknown as TelemetryEvent;
+    const mapped = bookmarkFromEvent(bare, {
+      guard: GUARD_A,
+      bookmarkedAt: "2026-02-01T00:00:00.000Z",
+    });
+    assert.deepEqual(mapped, {
+      eventId: "diag:bare",
+      network: NETWORK,
+      guard: GUARD_A,
+      kind: "auth_checked",
+      topic: GUARD_EVENT_TOPICS.authChecked,
+      source: "diagnostic",
+      contractId: null,
+      ledger: null,
+      ledgerClosedAt: null,
+      observedAt: null,
+      transactionHash: null,
+      decision: null,
+      reason: null,
+      bookmarkedAt: "2026-02-01T00:00:00.000Z",
+    });
+  });
+
+  it("breaks timeline ties on guard after eventId, handles missing-vs-missing ties, and validates ISO instants", () => {
+    const same = "2026-01-01T00:00:00.000Z";
+    const items = buildTimeline(
+      [
+        record({ eventId: "same", guard: GUARD_B, ledgerClosedAt: same }),
+        record({ eventId: "same", guard: GUARD_A, ledgerClosedAt: same }),
+        record({ eventId: "missing-b", guard: GUARD_A, ledgerClosedAt: null, observedAt: null }),
+        record({ eventId: "missing-a", guard: GUARD_A, ledgerClosedAt: null, observedAt: null }),
+      ],
+      new Set(),
+    );
+    assert.deepEqual(
+      items.map((item) => [item.record.eventId, item.record.guard, item.ordering]),
+      [
+        ["same", GUARD_A, "ledger"],
+        ["same", GUARD_B, "ledger"],
+        ["missing-a", GUARD_A, "missing"],
+        ["missing-b", GUARD_A, "missing"],
+      ],
+    );
+
+    assert.equal(orderingOf(record({ ledgerClosedAt: "2026-01-01 00:00:00Z" })).ordering, "ledger");
+    assert.deepEqual(
+      orderingOf(record({ ledgerClosedAt: "2026-99-99T00:00:00Z", observedAt: null })),
+      { ordering: "missing", ms: null },
+    );
+  });
+
+  it("normalizes partial fields on loadBookmarks and breaks cap ties by eventId", () => {
+    const key = scopedStorageKey(BOOKMARKS_STORAGE_BASE, NETWORK, GUARD_A);
+    const storage = memoryStorage({
+      [key]: JSON.stringify([
+        {
+          eventId: "e1",
+          guard: GUARD_A,
+          source: "ledger",
+          ledger: Number.NaN,
+          contractId: "",
+          decision: "",
+          bookmarkedAt: 42,
+        },
+      ]),
+    });
+    const [loaded] = loadBookmarks(GUARD_A, { storage, network: NETWORK });
+    assert.deepEqual(loaded, {
+      eventId: "e1",
+      network: NETWORK,
+      guard: GUARD_A,
+      kind: "unknown",
+      topic: "",
+      source: "ledger",
+      contractId: null,
+      ledger: null,
+      ledgerClosedAt: null,
+      observedAt: null,
+      transactionHash: null,
+      decision: null,
+      reason: null,
+      bookmarkedAt: "",
+    });
+
+    const tied = Array.from({ length: BOOKMARK_CAP + 2 }, (_, i) =>
+      record({
+        eventId: `id-${String(i).padStart(3, "0")}`,
+        bookmarkedAt: "not-a-date",
+      }),
+    );
+    const kept = saveBookmarks(tied, GUARD_A, { storage, network: NETWORK });
+    assert.equal(kept.length, BOOKMARK_CAP);
+    assert.equal(kept[0]?.eventId, "id-002");
+  });
+
+  it("behaves safely when storage is null", () => {
+    const options = { storage: null, network: NETWORK };
+    assert.deepEqual(loadBookmarks(GUARD_A, options), []);
+    const event = ledgerEvent(9, "2026-01-01T00:00:00.000Z");
+    const toggled = toggleBookmark({
+      event,
+      guard: GUARD_A,
+      bookmarkedAt: "2026-02-01T00:00:00.000Z",
+      options,
+    });
+    assert.equal(toggled.bookmarked, true);
+    assert.equal(toggled.records.length, 1);
+    assert.deepEqual(removeBookmark({ eventId: event.id, guard: GUARD_A, options }), []);
   });
 });

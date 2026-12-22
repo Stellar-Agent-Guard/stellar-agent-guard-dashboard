@@ -62,6 +62,15 @@ export const BOOKMARKS_STORAGE_BASE: ScopedBase = "bookmarks";
  */
 export const BOOKMARK_CAP = 50;
 
+const ROW_ANCHOR_PREFIX = "row-";
+const MERGE_KEY_SEPARATOR = "\u0000";
+const DEFAULT_EVENT_KIND: GuardEventKind = "unknown";
+const ISO_INSTANT_PATTERN = /^\d{4}-\d{2}-\d{2}[T ]/;
+
+/** Chain time outranks local time when two items land on the same instant. */
+const ORDERING_RANK: Record<TimelineOrdering, number> = { ledger: 0, observed: 1, missing: 2 };
+
+/** Options controlling which network bucket and storage backend a bookmark call targets. */
 export interface BookmarkOptions extends ScopedOptions {
   /** Which network's buckets to read or write. Defaults to this build's network. */
   network?: string;
@@ -105,6 +114,7 @@ export type TimelineOrdering =
   /** Nothing to place it by: listed after the dated items and labelled as such. */
   | "missing";
 
+/** A bookmark enriched with its timeline sort basis and live table link state. */
 export interface TimelineItem {
   record: BookmarkRecord;
   ordering: TimelineOrdering;
@@ -128,12 +138,31 @@ function split(options?: BookmarkOptions): { network: string; scope: ScopedOptio
   };
 }
 
-/** The guard whose bucket a bookmark for this event belongs in. */
+/**
+ * Resolve the guard bucket address where a bookmark for `event` belongs.
+ *
+ * Uses the event's own `contractId` when present, falling back to `activeGuard`
+ * so events without an identified contract still belong to a deletable bucket.
+ *
+ * @param event - Telemetry event being bookmarked.
+ * @param activeGuard - Currently selected guard address in the UI.
+ * @returns Guard contract address used as the scoped storage bucket.
+ * @example
+ * const bucket = bookmarkBucketFor(event, activeGuard);
+ */
 export function bookmarkBucketFor(event: TelemetryEvent, activeGuard: string): string {
   return event.contractId ?? activeGuard;
 }
 
-/** The record a bookmark stores for an event, tagged with its bucket and network. */
+/**
+ * Build a serializable `BookmarkRecord` snapshot from a live `TelemetryEvent`.
+ *
+ * @param event - Telemetry event to snapshot into the timeline record.
+ * @param params - Bucket guard, bookmark creation ISO timestamp, and optional network name.
+ * @returns Normalized `BookmarkRecord` carrying all fields needed for display and ordering.
+ * @example
+ * const record = bookmarkFromEvent(event, { guard, bookmarkedAt: new Date().toISOString() });
+ */
 export function bookmarkFromEvent(
   event: TelemetryEvent,
   params: { guard: string; bookmarkedAt: string; network?: string },
@@ -156,7 +185,18 @@ export function bookmarkFromEvent(
   };
 }
 
-/** One guard bucket, as stored. A corrupt payload reads as an empty bucket. */
+/**
+ * Load all valid bookmarks stored for one guard on the selected network.
+ *
+ * Corrupt payloads and records missing required origin fields are ignored so a
+ * malformed storage entry never throws or misattributes an event.
+ *
+ * @param guard - Guard bucket address to read.
+ * @param options - Optional network and storage overrides.
+ * @returns Array of validated `BookmarkRecord` entries in stored order.
+ * @example
+ * const records = loadBookmarks(guard, { network: "testnet" });
+ */
 export function loadBookmarks(guard: string, options?: BookmarkOptions): BookmarkRecord[] {
   const { network, scope } = split(options);
   const stored = loadScopedValue<unknown>(BOOKMARKS_STORAGE_BASE, network, guard, scope);
@@ -171,7 +211,16 @@ export function loadBookmarks(guard: string, options?: BookmarkOptions): Bookmar
   return records;
 }
 
-/** Write one guard bucket, capped, and return what was kept. */
+/**
+ * Persist one guard's bookmark bucket, enforcing `BOOKMARK_CAP`, and return what was kept.
+ *
+ * @param records - Bookmark records to store for the guard.
+ * @param guard - Guard bucket address to write.
+ * @param options - Optional network and storage overrides.
+ * @returns Capped list of `BookmarkRecord` entries written to storage.
+ * @example
+ * const kept = saveBookmarks(records, guard, { network: "testnet" });
+ */
 export function saveBookmarks(
   records: readonly BookmarkRecord[],
   guard: string,
@@ -184,11 +233,12 @@ export function saveBookmarks(
 }
 
 /**
- * Add or remove the bookmark over this event, in the bucket the caller names.
+ * Add or remove the bookmark for `params.event` in the named guard bucket.
  *
- * The bucket is a parameter rather than derived here because the caller knows
- * which guard is on screen; `bookmarkBucketFor` is the derivation this module
- * recommends.
+ * @param params - Event to toggle, target bucket guard, timestamp, and storage options.
+ * @returns `{ bookmarked, records }` indicating whether the event is now bookmarked and the saved bucket.
+ * @example
+ * const { bookmarked } = toggleBookmark({ event, guard, bookmarkedAt: new Date().toISOString() });
  */
 export function toggleBookmark(params: {
   event: TelemetryEvent;
@@ -217,13 +267,15 @@ export function toggleBookmark(params: {
 }
 
 /**
- * Take one bookmark off, in the bucket its own record names.
+ * Remove one bookmark by `eventId` from the named guard bucket and persist the result.
  *
- * Removal rather than toggling: the caller may be holding a record whose row
- * has left the table, where there is no button to press and `toggleBookmark`
- * would answer a missing entry by *adding* it back. The bucket is written, not
- * just the caller's copy, because a bookmark you cannot put back is a bookmark
- * the operator thinks they have deleted.
+ * Unlike `toggleBookmark`, removing an absent `eventId` is a safe no-op rather than
+ * adding a new entry.
+ *
+ * @param params - Target `eventId`, bucket `guard`, and optional storage overrides.
+ * @returns Remaining `BookmarkRecord` entries persisted in that bucket.
+ * @example
+ * removeBookmark({ eventId: record.eventId, guard: record.guard });
  */
 export function removeBookmark(params: {
   eventId: string;
@@ -238,13 +290,25 @@ export function removeBookmark(params: {
   );
 }
 
-/** Every bookmark across buckets, oldest-bookmark first, de-duplicated. */
+function mergeKey(record: BookmarkRecord): string {
+  return `${record.network}${MERGE_KEY_SEPARATOR}${record.guard}${MERGE_KEY_SEPARATOR}${record.eventId}`;
+}
+
+/**
+ * Combine multiple guard bookmark buckets into one list, de-duplicating by
+ * `(network, guard, eventId)` while preserving first-seen order.
+ *
+ * @param buckets - Sequence of per-guard bookmark arrays to merge.
+ * @returns Flattened, de-duplicated array of `BookmarkRecord` entries.
+ * @example
+ * const all = mergeBookmarks([bookmarksA, bookmarksB]);
+ */
 export function mergeBookmarks(buckets: readonly (readonly BookmarkRecord[])[]): BookmarkRecord[] {
   const seen = new Set<string>();
   const merged: BookmarkRecord[] = [];
   for (const bucket of buckets) {
     for (const record of bucket) {
-      const key = `${record.network}\u0000${record.guard}\u0000${record.eventId}`;
+      const key = mergeKey(record);
       if (seen.has(key)) continue;
       seen.add(key);
       merged.push(record);
@@ -253,34 +317,53 @@ export function mergeBookmarks(buckets: readonly (readonly BookmarkRecord[])[]):
   return merged;
 }
 
+function toTimelineItem(
+  record: BookmarkRecord,
+  visibleEventIds: ReadonlySet<string>,
+): TimelineItem {
+  const placed = orderingOf(record);
+  return {
+    record,
+    ordering: placed.ordering,
+    orderedAtMs: placed.ms,
+    anchorId: rowAnchorId(record.eventId),
+    rowPresent: visibleEventIds.has(record.eventId),
+  };
+}
+
 /**
- * The timeline: dated bookmarks in chronological order, undated ones last.
+ * Build the total-ordered investigation timeline from merged bookmarks.
  *
- * `visibleEventIds` is the set of row ids currently in the table, which decides
- * whether an item can link to its source row. The order is total and does not
- * depend on input order: two items with the same instant are separated by their
- * ordering basis (chain time before this console's clock) and then by event id,
- * so a re-render cannot shuffle the sequence the operator is reading.
+ * Dated items are ordered chronologically (preferring chain `ledgerClosedAt` over
+ * local `observedAt`), undated items appear last, and ties break deterministically
+ * by ordering basis, `eventId`, and `guard`.
+ *
+ * @param records - Bookmark records across one or more guards.
+ * @param visibleEventIds - Set of event IDs currently rendered in the feed table.
+ * @returns Sorted array of `TimelineItem` entries ready for display.
+ * @example
+ * const timeline = buildTimeline(records, new Set(visibleEvents.map((e) => e.id)));
  */
 export function buildTimeline(
   records: readonly BookmarkRecord[],
   visibleEventIds: ReadonlySet<string>,
 ): TimelineItem[] {
-  const items = records.map((record) => {
-    const placed = orderingOf(record);
-    return {
-      record,
-      ordering: placed.ordering,
-      orderedAtMs: placed.ms,
-      anchorId: rowAnchorId(record.eventId),
-      rowPresent: visibleEventIds.has(record.eventId),
-    };
-  });
+  const items = records.map((record) => toTimelineItem(record, visibleEventIds));
   items.sort(compareTimelineItems);
   return items;
 }
 
-/** What would place this record in the timeline, and by which kind of time. */
+/**
+ * Determine which timestamp and ordering basis place a bookmark in the timeline.
+ *
+ * Prefers valid ISO-8601 `ledgerClosedAt` (`"ledger"`), falls back to valid
+ * ISO-8601 `observedAt` (`"observed"`), and returns `"missing"` when neither parses.
+ *
+ * @param record - Bookmark record to inspect.
+ * @returns Ordering classification and parsed epoch milliseconds (or `null` when `"missing"`).
+ * @example
+ * orderingOf(record); // { ordering: "ledger", ms: 1767225600000 }
+ */
 export function orderingOf(record: BookmarkRecord): {
   ordering: TimelineOrdering;
   ms: number | null;
@@ -292,37 +375,44 @@ export function orderingOf(record: BookmarkRecord): {
   return { ordering: "missing", ms: null };
 }
 
-function compareTimelineItems(a: TimelineItem, b: TimelineItem): number {
-  if (a.orderedAtMs === null || b.orderedAtMs === null) {
-    if (a.orderedAtMs !== b.orderedAtMs) return a.orderedAtMs === null ? 1 : -1;
-    // Both undated: neither has a time to compare, so the tie-break below keeps
-    // the list stable without implying that anything was ordered by time.
-  } else if (a.orderedAtMs !== b.orderedAtMs) {
-    return a.orderedAtMs - b.orderedAtMs;
-  }
-  if (ORDERING_RANK[a.ordering] !== ORDERING_RANK[b.ordering]) {
-    return ORDERING_RANK[a.ordering] - ORDERING_RANK[b.ordering];
-  }
-  if (a.record.eventId !== b.record.eventId) {
-    return a.record.eventId < b.record.eventId ? -1 : 1;
-  }
-  return a.record.guard < b.record.guard ? -1 : a.record.guard > b.record.guard ? 1 : 0;
+function compareStrings(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** Chain time outranks local time when two items land on the same instant. */
-const ORDERING_RANK: Record<TimelineOrdering, number> = { ledger: 0, observed: 1, missing: 2 };
+function compareNullableMs(aMs: number | null, bMs: number | null): number {
+  if (aMs === null || bMs === null) {
+    if (aMs === bMs) return 0;
+    return aMs === null ? 1 : -1;
+  }
+  return aMs - bMs;
+}
+
+function compareTimelineItems(a: TimelineItem, b: TimelineItem): number {
+  const timeOrder = compareNullableMs(a.orderedAtMs, b.orderedAtMs);
+  if (timeOrder !== 0) return timeOrder;
+
+  const rankOrder = ORDERING_RANK[a.ordering] - ORDERING_RANK[b.ordering];
+  if (rankOrder !== 0) return rankOrder;
+
+  const idOrder = compareStrings(a.record.eventId, b.record.eventId);
+  if (idOrder !== 0) return idOrder;
+
+  return compareStrings(a.record.guard, b.record.guard);
+}
 
 /**
- * The `id` attribute a row is given for its event.
+ * Compute the injective, whitespace-free HTML `id` attribute for an event row.
  *
- * An event id is `ledger:<txHash>:<topic>` or `diag:<sha256>`, and the topic is
- * read off chain: a contract can name its event with a space in it, which is not
- * legal in an HTML `id`. Percent-encoding is injective — every `%` in the input
- * becomes `%25` — so distinct ids cannot collapse onto one anchor, and the
- * result is whitespace-free and matchable by `getElementById`.
+ * Uses `encodeURIComponent` so distinct event IDs (including topics with spaces
+ * or `%`) never collide on the same DOM anchor.
+ *
+ * @param eventId - Telemetry event identity string.
+ * @returns DOM element `id` string prefixed with `"row-"`.
+ * @example
+ * rowAnchorId("ledger:abc:event auth"); // "row-ledger%3Aabc%3Aevent%20auth"
  */
 export function rowAnchorId(eventId: string): string {
-  return `row-${encodeURIComponent(eventId)}`;
+  return `${ROW_ANCHOR_PREFIX}${encodeURIComponent(eventId)}`;
 }
 
 /**
@@ -336,23 +426,22 @@ export function rowAnchorId(eventId: string): string {
  */
 function parseInstant(value: string | null | undefined): number | null {
   if (typeof value !== "string") return null;
-  if (!ISO_INSTANT.test(value)) return null;
+  if (!ISO_INSTANT_PATTERN.test(value)) return null;
   const ms = Date.parse(value);
   return Number.isFinite(ms) ? ms : null;
 }
 
-const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}[T ]/;
+function readTakenAtMs(record: BookmarkRecord): number {
+  return parseInstant(record.bookmarkedAt) ?? 0;
+}
 
 /** Keep the newest `BOOKMARK_CAP` bookmarks in the bucket. */
 function enforceCap(records: readonly BookmarkRecord[]): BookmarkRecord[] {
   if (records.length <= BOOKMARK_CAP) return [...records];
-  const takenAt = (record: BookmarkRecord) => parseInstant(record.bookmarkedAt) ?? 0;
-  const byAge = [...records].sort((a, b) => takenAt(a) - takenAt(b) || compareIds(a, b));
+  const byAge = [...records].sort(
+    (a, b) => readTakenAtMs(a) - readTakenAtMs(b) || compareStrings(a.eventId, b.eventId),
+  );
   return byAge.slice(byAge.length - BOOKMARK_CAP);
-}
-
-function compareIds(a: BookmarkRecord, b: BookmarkRecord): number {
-  return a.eventId < b.eventId ? -1 : a.eventId > b.eventId ? 1 : 0;
 }
 
 function readRecord(entry: unknown, network: string): BookmarkRecord | null {
@@ -365,7 +454,7 @@ function readRecord(entry: unknown, network: string): BookmarkRecord | null {
     eventId: raw.eventId,
     network: typeof raw.network === "string" ? raw.network : network,
     guard: raw.guard,
-    kind: typeof raw.kind === "string" ? (raw.kind as GuardEventKind) : "unknown",
+    kind: typeof raw.kind === "string" ? (raw.kind as GuardEventKind) : DEFAULT_EVENT_KIND,
     topic: typeof raw.topic === "string" ? raw.topic : "",
     source: raw.source,
     contractId: nullableString(raw.contractId),
