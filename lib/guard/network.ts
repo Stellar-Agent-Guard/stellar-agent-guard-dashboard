@@ -364,8 +364,13 @@ export const SALT_BYTES = 32;
 /** Documented maximum concurrent fleet probe requests during refresh. */
 export const DEFAULT_FLEET_PROBE_CONCURRENCY = 5;
 
-export async function getHealthyRpcEndpoints(urls: string[]) {
-  // Health racing logic
+/**
+ * Return candidate Soroban RPC endpoints in their configured priority order.
+ *
+ * @param urls - Candidate Soroban RPC endpoint URLs.
+ * @returns Ordered list of RPC endpoint URLs.
+ */
+export async function getHealthyRpcEndpoints(urls: string[]): Promise<string[]> {
   return urls;
 }
 
@@ -392,10 +397,13 @@ export interface RpcHealthCopy {
 }
 
 /**
- * The one wording for an endpoint probe, so the panel cannot describe the same
- * result two ways. Latency is reported for a success and for a timeout alike,
- * because "it took 4s to say nothing" is the fact an operator needs when they
- * are deciding whether to retry or switch endpoints.
+ * Format an endpoint probe result into consistent operator-facing health copy.
+ *
+ * Latency is reported for both successes and timeouts so operators know how long
+ * a probe waited before deciding whether to retry or switch endpoints.
+ *
+ * @param result - Outcome of probing the RPC endpoint.
+ * @returns UI tone, latency label, and single-sentence headline.
  */
 export function describeRpcHealth(result: RpcHealthResult): RpcHealthCopy {
   if (result.ok) {
@@ -425,6 +433,9 @@ export function describeRpcHealth(result: RpcHealthResult): RpcHealthCopy {
  *
  * Covers embedded credentials in `http(s)://user:pass@host` and query tokens `?token=...&apiKey=...`.
  * Malformed or non-URL strings are safely sanitized with regex token redaction without throwing.
+ *
+ * @param endpoint - Raw endpoint URL string.
+ * @returns Sanitized URL string with credentials and query values replaced by `DIAGNOSTIC_REDACTED`.
  */
 export function redactEndpointUrl(endpoint: string): string {
   if (!endpoint || typeof endpoint !== "string") return "";
@@ -435,6 +446,9 @@ export function redactEndpointUrl(endpoint: string): string {
 
 /**
  * Return an endpoint string suitable for clipboard copy actions, guaranteed to have all credentials redacted.
+ *
+ * @param endpoint - Raw endpoint URL string.
+ * @returns Redacted endpoint URL safe for clipboard sharing.
  */
 export function safeCopyEndpoint(endpoint: string): string {
   return redactEndpointUrl(endpoint);
@@ -461,6 +475,12 @@ export interface ReadOnlyProbeFailure {
 
 export type ReadOnlyProbeResult = ReadOnlyProbeSuccess | ReadOnlyProbeFailure;
 
+/**
+ * Map a Stellar network passphrase to a human-readable network label.
+ *
+ * @param passphrase - Stellar network passphrase string.
+ * @returns Display label (`"Testnet"`, `"Mainnet"`, `"Futurenet"`, `"Standalone"`, `"Custom Network"`, or `"Unknown Network"`).
+ */
 export function resolveNetworkNameFromPassphrase(passphrase: string): string {
   const p = (passphrase ?? "").trim();
   if (p === TESTNET.passphrase) return "Testnet";
@@ -471,6 +491,87 @@ export function resolveNetworkNameFromPassphrase(passphrase: string): string {
   return p ? "Custom Network" : "Unknown Network";
 }
 
+function buildProbeFailure(
+  endpointOrigin: string,
+  latencyMs: number,
+  failure: ReadOnlyProbeFailure["failure"],
+  detail: string,
+): ReadOnlyProbeFailure {
+  return { ok: false, endpointOrigin, latencyMs, failure, detail };
+}
+
+async function parseGetNetworkResponse(
+  response: Response,
+  endpointOrigin: string,
+  latencyMs: number,
+): Promise<ReadOnlyProbeResult> {
+  if (!response.ok) {
+    return buildProbeFailure(
+      endpointOrigin,
+      latencyMs,
+      "unavailable",
+      `the endpoint answered HTTP ${response.status}`,
+    );
+  }
+  const payload = (await response.json().catch(() => null)) as {
+    error?: { message?: unknown };
+    result?: { passphrase?: unknown; protocolVersion?: unknown };
+  } | null;
+  if (!payload || typeof payload !== "object") {
+    return buildProbeFailure(
+      endpointOrigin,
+      latencyMs,
+      "malformed",
+      "the endpoint answered, but not with valid JSON",
+    );
+  }
+  if (payload.error) {
+    return buildProbeFailure(
+      endpointOrigin,
+      latencyMs,
+      "malformed",
+      redactDiagnosticText(String(payload.error.message ?? "RPC error")),
+    );
+  }
+  const result = payload.result;
+  if (!result || typeof result !== "object" || typeof result.passphrase !== "string") {
+    return buildProbeFailure(
+      endpointOrigin,
+      latencyMs,
+      "malformed",
+      "the endpoint answered, but not with a valid getNetwork result",
+    );
+  }
+
+  return {
+    ok: true,
+    endpointOrigin,
+    latencyMs,
+    passphrase: result.passphrase,
+    protocolVersion: Number(result.protocolVersion ?? 0),
+    networkName: resolveNetworkNameFromPassphrase(result.passphrase),
+  };
+}
+
+function classifyProbeError(
+  error: unknown,
+  endpointOrigin: string,
+  latencyMs: number,
+  timeoutMs: number,
+  aborted: boolean,
+): ReadOnlyProbeFailure {
+  if (aborted) {
+    return buildProbeFailure(
+      endpointOrigin,
+      latencyMs,
+      "timeout",
+      `no answer within ${timeoutMs}ms`,
+    );
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return buildProbeFailure(endpointOrigin, latencyMs, "network", redactDiagnosticText(message));
+}
+
 /**
  * Probe a documented read endpoint (`getNetwork`) to verify reachability, latency, and network identity.
  *
@@ -479,6 +580,10 @@ export function resolveNetworkNameFromPassphrase(passphrase: string): string {
  * - It never signs, submits, or persists anything as chain state.
  * - Round-trip latency is timed and network identity (passphrase and protocol version) is extracted.
  * - Credentials in the endpoint URL or error message are strictly redacted.
+ *
+ * @param endpoint - Soroban RPC URL to probe.
+ * @param options - Optional timeout, clock, and `fetch` implementation overrides.
+ * @returns Structured probe outcome with latency and either network identity or failure details.
  */
 export async function probeReadOnlyEndpoint(
   endpoint: string,
@@ -501,76 +606,15 @@ export async function probeReadOnlyEndpoint(
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getNetwork" }),
       signal: controller.signal,
     });
-    const latencyMs = elapsed();
-    if (!response.ok) {
-      return {
-        ok: false,
-        endpointOrigin,
-        latencyMs,
-        failure: "unavailable",
-        detail: `the endpoint answered HTTP ${response.status}`,
-      };
-    }
-    const payload: any = await response.json().catch(() => null);
-    if (!payload || typeof payload !== "object") {
-      return {
-        ok: false,
-        endpointOrigin,
-        latencyMs,
-        failure: "malformed",
-        detail: "the endpoint answered, but not with valid JSON",
-      };
-    }
-    if (payload.error) {
-      return {
-        ok: false,
-        endpointOrigin,
-        latencyMs,
-        failure: "malformed",
-        detail: redactDiagnosticText(String(payload.error.message ?? "RPC error")),
-      };
-    }
-    const result = payload.result;
-    if (!result || typeof result !== "object" || typeof result.passphrase !== "string") {
-      return {
-        ok: false,
-        endpointOrigin,
-        latencyMs,
-        failure: "malformed",
-        detail: "the endpoint answered, but not with a valid getNetwork result",
-      };
-    }
-
-    const passphrase = result.passphrase;
-    const protocolVersion = Number(result.protocolVersion ?? 0);
-    const networkName = resolveNetworkNameFromPassphrase(passphrase);
-
-    return {
-      ok: true,
-      endpointOrigin,
-      latencyMs,
-      passphrase,
-      protocolVersion,
-      networkName,
-    };
+    return await parseGetNetworkResponse(response, endpointOrigin, elapsed());
   } catch (error) {
-    if (controller.signal.aborted) {
-      return {
-        ok: false,
-        endpointOrigin,
-        latencyMs: elapsed(),
-        failure: "timeout",
-        detail: `no answer within ${timeoutMs}ms`,
-      };
-    }
-    const message = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
+    return classifyProbeError(
+      error,
       endpointOrigin,
-      latencyMs: elapsed(),
-      failure: "network",
-      detail: redactDiagnosticText(message),
-    };
+      elapsed(),
+      timeoutMs,
+      controller.signal.aborted,
+    );
   } finally {
     clearTimeout(timer);
   }
@@ -595,6 +639,11 @@ export const ENDPOINT_ROLES = {
   },
 } as const;
 
+/**
+ * Return plain-language descriptions contrasting the read-only RPC endpoint and the wallet write network.
+ *
+ * @returns Descriptions for `readOnlyRole` and `writeRole`.
+ */
 export function explainEndpointRoles(): {
   readOnlyRole: string;
   writeRole: string;
