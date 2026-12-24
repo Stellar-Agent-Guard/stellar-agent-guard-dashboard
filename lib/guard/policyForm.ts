@@ -82,6 +82,11 @@ export const POLICY_FIELD_LABELS: Readonly<Record<keyof PolicyDraft, string>> = 
   dmsGraceSecs: "Dead-man grace",
 };
 
+/**
+ * Returns the HTML input ID for a given policy field.
+ * @param field - The policy draft field key
+ * @returns The unique input element ID string
+ */
 export function policyFieldInputId(field: keyof PolicyDraft): string {
   return `policy-input-${field}`;
 }
@@ -263,29 +268,7 @@ export function buildPolicyConfig(draft: PolicyDraft): ValidationResult {
     issues.push({ field: "assetCaps", message });
   }
 
-  const protocols: Array<{ contract: string; fns: string[] | null }> = [];
-  for (const line of draft.protocols.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const [head, tail] = splitOnce(trimmed, ":");
-    try {
-      Address.fromString(head);
-    } catch {
-      issues.push({
-        field: "protocols",
-        message: `Protocols: "${head}" is not a valid contract address`,
-      });
-      continue;
-    }
-    const fns =
-      tail && tail.trim() !== ""
-        ? tail
-            .split(",")
-            .map((fn) => fn.trim())
-            .filter(Boolean)
-        : null;
-    protocols.push({ contract: head, fns });
-  }
+  const protocols = parseProtocolLines(draft.protocols, issues);
 
   // Cross-field rules, applied here because they are about the policy the
   // operator is describing, not about any one box.
@@ -325,6 +308,36 @@ export function buildPolicyConfig(draft: PolicyDraft): ValidationResult {
   return { ok: true, config, scval: policyToScVal(config) };
 }
 
+function parseProtocolLines(
+  rawProtocols: string,
+  issues: FieldIssue[],
+): Array<{ contract: string; fns: string[] | null }> {
+  const protocols: Array<{ contract: string; fns: string[] | null }> = [];
+  for (const line of rawProtocols.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const [head, tail] = splitOnce(trimmed, ":");
+    try {
+      Address.fromString(head);
+    } catch {
+      issues.push({
+        field: "protocols",
+        message: `Protocols: "${head}" is not a valid contract address`,
+      });
+      continue;
+    }
+    const fns =
+      tail && tail.trim() !== ""
+        ? tail
+            .split(",")
+            .map((fn) => fn.trim())
+            .filter(Boolean)
+        : null;
+    protocols.push({ contract: head, fns });
+  }
+  return protocols;
+}
+
 /** Return the first actionable validation message for each affected field. */
 export function validatePolicyDraftFields(draft: PolicyDraft): Record<string, string> {
   const result = buildPolicyConfig(draft);
@@ -335,18 +348,26 @@ export function validatePolicyDraftFields(draft: PolicyDraft): Record<string, st
   return errors;
 }
 
-/** Compare complete policy drafts without narrowing their string-backed values. */
+/**
+ * Compare complete policy drafts without narrowing their string-backed values.
+ * @param left - First policy draft to compare
+ * @param right - Second policy draft to compare
+ * @returns True if both drafts stringify identically, false otherwise
+ */
 export function policyDraftsEqual(left: PolicyDraft, right: PolicyDraft): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
-
 function splitOnce(value: string, separator: string): [string, string] {
   const index = value.indexOf(separator);
   if (index < 0) return [value, ""];
   return [value.slice(0, index), value.slice(index + 1)];
 }
 
-/** Render an installed `PolicyConfig` back into a draft, so the form can be edited. */
+/**
+ * Render an installed `PolicyConfig` back into a draft, so the form can be edited.
+ * @param config - The compiled policy configuration
+ * @returns The reconstructed policy draft
+ */
 export function draftFromConfig(config: PolicyConfig): PolicyDraft {
   return {
     perTxCap: renderBigint(config.per_tx_cap),
@@ -373,7 +394,11 @@ function renderBigint(value: bigint): string {
   return value === 0n ? "" : value.toString();
 }
 
-/** A one-line human summary of a draft's policy, for the confirmation step. */
+/**
+ * A one-line human summary of a draft's policy, for the confirmation step.
+ * @param draft - The policy draft to summarize
+ * @returns A human-readable description string, or an error message if invalid
+ */
 export function describeDraft(draft: PolicyDraft): string {
   const built = buildPolicyConfig(draft);
   if (!built.ok) return "Policy is not valid yet";

@@ -36,6 +36,7 @@ export const SCOPED_STORAGE_PREFIX = "stellar-agent-guard-dashboard.scoped.v1";
 export const SCOPED_STORAGE_BASES = [
   "feedFilter",
   "policyDraft",
+  "policyNotes",
   "eventMarks",
   "bookmarks",
 ] as const;
