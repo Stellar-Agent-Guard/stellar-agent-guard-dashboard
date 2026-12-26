@@ -525,6 +525,41 @@ export async function deployGuard(params: {
 // ── Initialize, policy, freeze ─────────────────────────────────────────────
 
 /**
+ * Decode a raw Ed25519 public key from hex, as a typed outcome.
+ *
+ * `hexToBytes` throws on an odd-length string, and a key typed into the panel is
+ * unvalidated input, so a throw here would escape the write path as an exception
+ * instead of the refused result the panel renders. Every way the text can be
+ * wrong — empty, not hex, odd length, wrong size — is therefore a value, not an
+ * exception.
+ */
+function parseAgentPubkey(
+  hex: string,
+  label: string,
+): { ok: true; bytes: Uint8Array } | { ok: false; detail: string } {
+  const trimmed = hex.trim();
+  if (trimmed === "") {
+    return { ok: false, detail: `the ${label} is empty; expected 32 raw Ed25519 bytes as hex` };
+  }
+  if (!/^[0-9a-fA-F]+$/.test(trimmed)) {
+    return { ok: false, detail: `the ${label} is not hex; expected 32 raw Ed25519 bytes` };
+  }
+  let bytes: Uint8Array;
+  try {
+    bytes = hexToBytes(trimmed);
+  } catch (error) {
+    return {
+      ok: false,
+      detail: `the ${label} could not be decoded (${stringifyError(error)}); expected 32 raw Ed25519 bytes`,
+    };
+  }
+  if (bytes.length !== 32) {
+    return { ok: false, detail: `the ${label} must be 32 raw Ed25519 bytes, got ${bytes.length}` };
+  }
+  return { ok: true, bytes };
+}
+
+/**
  * The authorization context a write is executed under (issue #343).
  *
  * A panel that showed the operator the operation, the guard, the network and the
@@ -562,12 +597,12 @@ export async function initializeGuard(params: {
   passphrase?: string;
   authorization?: AuthorizationContext | null;
 }): Promise<InvokeResult> {
-  const pubkey = hexToBytes(params.agentPubkeyHex.trim());
-  if (pubkey.length !== 32) {
+  const pubkey = parseAgentPubkey(params.agentPubkeyHex, "agent public key");
+  if (!pubkey.ok) {
     return {
       kind: "refused",
       stage: "discovery",
-      detail: `the agent public key must be 32 raw Ed25519 bytes, got ${pubkey.length}`,
+      detail: pubkey.detail,
       diagnosticEvents: [],
     };
   }
@@ -576,7 +611,7 @@ export async function initializeGuard(params: {
     server: params.server,
     contract: params.guard,
     fn: "initialize",
-    args: [addressToScVal(params.signer.address), xdr.ScVal.scvBytes(pubkey)],
+    args: [addressToScVal(params.signer.address), xdr.ScVal.scvBytes(pubkey.bytes)],
     signer: params.signer,
     // Initialize is the write this panel offers a retry for, so its decline is
     // an outcome the operator can act on rather than a thrown error (issue #291).
@@ -888,12 +923,12 @@ export async function rotateAgentKey(params: {
   passphrase?: string;
   authorization?: AuthorizationContext | null;
 }): Promise<InvokeResult> {
-  const pubkey = hexToBytes(params.newAgentPubkeyHex.trim());
-  if (pubkey.length !== 32) {
+  const pubkey = parseAgentPubkey(params.newAgentPubkeyHex, "new agent public key");
+  if (!pubkey.ok) {
     return {
       kind: "refused",
       stage: "discovery",
-      detail: `the new agent public key must be 32 raw Ed25519 bytes, got ${pubkey.length}`,
+      detail: pubkey.detail,
       diagnosticEvents: [],
     };
   }
@@ -901,7 +936,7 @@ export async function rotateAgentKey(params: {
     server: params.server,
     contract: params.guard,
     fn: "rotate_agent_key",
-    args: [xdr.ScVal.scvBytes(pubkey)],
+    args: [xdr.ScVal.scvBytes(pubkey.bytes)],
     signer: params.signer,
     ...(params.passphrase !== undefined ? { passphrase: params.passphrase } : {}),
     authorization: authorizationFor({
