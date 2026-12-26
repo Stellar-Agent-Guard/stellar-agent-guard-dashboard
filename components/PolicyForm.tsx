@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { useFormValidation } from "../lib/guard/useFormValidation.ts";
 import type { PolicyDraft } from "../lib/guard/policyForm.ts";
 import {
@@ -25,7 +31,13 @@ import {
   type SecurityProfile,
 } from "../lib/guard/presets.ts";
 import { installPolicy, revokePolicy } from "../lib/guard/guardOps.ts";
-import { validatePolicy } from "../lib/guard/chain.ts";
+import { readTokenBalance, validatePolicy } from "../lib/guard/chain.ts";
+import {
+  assessAssetCapBalance,
+  ASSET_BALANCE_FRESHNESS_MS,
+  isAssetBalanceFresh,
+  type AssetBalanceReading,
+} from "../lib/guard/assetBalance.ts";
 import {
   preflightDecision,
   type PolicyRuleGuidance,
@@ -70,6 +82,7 @@ import {
   compareTokenMetadata,
   describeAssetCapMetadata,
   fetchTokenMetadata,
+  formatTokenAmount,
   type TokenMetadata,
 } from "../lib/guard/tokenMetadata.ts";
 import { classifyFailure } from "../lib/guard/recoveryGuidance.ts";
@@ -86,6 +99,14 @@ import {
 } from "../lib/guard/guardScoped.ts";
 import { useToast } from "../lib/guard/useToast.ts";
 import { exportPolicyDraft, importPolicyFromJson } from "../lib/guard/policySchema.ts";
+import {
+  allowlistNoteEntries,
+  allowlistNoteKey,
+  loadAllowlistNotes,
+  saveAllowlistNotes,
+  type AllowlistNoteKind,
+  type AllowlistNotes,
+} from "../lib/guard/policyNotes.ts";
 
 /**
  * The no-code configurator.
@@ -116,6 +137,9 @@ type PolicyApproval = ScopeBound<{
   authorization: AuthorizationContext | null;
 }>;
 type PolicyImportApproval = ScopeBound<PolicyDraft>;
+type AssetBalanceState =
+  { kind: "success"; reading: AssetBalanceReading } | { kind: "error"; error: string };
+type ScopedPolicyNotes = { scope: GuardScope; notes: AllowlistNotes };
 
 /** Speak a policy write's outcome, with the reason when it did not land. */
 function speakPolicy(operation: PolicyOperation, reason: string, guard?: string): void {
@@ -210,11 +234,15 @@ export function PolicyForm() {
   const [assetMetadata, setAssetMetadata] = useState<Record<string, TokenMetadata | null>>({});
   const [metadataRefreshing, setMetadataRefreshing] = useState<Record<string, boolean>>({});
   const [metadataNotice, setMetadataNotice] = useState<string | null>(null);
+  const [assetBalances, setAssetBalances] = useState<Record<string, AssetBalanceState>>({});
+  const [balanceRefreshing, setBalanceRefreshing] = useState<Record<string, boolean>>({});
+  const [balanceFreshnessTick, setBalanceFreshnessTick] = useState(0);
   const assetMetadataRef = useRef(assetMetadata);
   useEffect(() => {
     assetMetadataRef.current = assetMetadata;
   }, [assetMetadata]);
   const metadataInFlight = useRef(new Set<string>());
+  const balanceInFlight = useRef(new Set<string>());
   // A preset is applied in two steps: choosing one stages it here, and the
   // confirmation dialog applies it. The draft is never replaced by a stray
   // change event on the select.
@@ -236,12 +264,47 @@ export function PolicyForm() {
   const nowScope = () => guardScope(guardRef.current);
   // The guard (and network) the unsaved draft was started for.
   const [draftScope, setDraftScope] = useState<GuardScope | null>(null);
+  const [policyNotesState, setPolicyNotesState] = useState<ScopedPolicyNotes | null>(null);
   // An unsaved draft that belongs to a different guard than the one now selected.
   // It is held, not applied and not dropped: the operator discards it explicitly
   // or switches back to it.
   const draftForOtherGuard =
     draft !== null && draftScope !== null && !sameGuardScope(draftScope, activeScope);
   const [seenScope, setSeenScope] = useState<GuardScope>(activeScope);
+  const activeGuard = activeScope.guard;
+  const activeNetwork = activeScope.network;
+  const policyNotes =
+    policyNotesState !== null && sameGuardScope(policyNotesState.scope, activeScope)
+      ? policyNotesState.notes
+      : {};
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () =>
+        setPolicyNotesState({
+          scope: { guard: activeGuard, network: activeNetwork },
+          notes: activeGuard ? loadAllowlistNotes(activeNetwork, activeGuard) : {},
+        }),
+      0,
+    );
+    return () => window.clearTimeout(timer);
+  }, [activeGuard, activeNetwork]);
+
+  useEffect(() => {
+    const readings = Object.values(assetBalances).filter(
+      (state): state is Extract<AssetBalanceState, { kind: "success" }> =>
+        state.kind === "success" && isAssetBalanceFresh(state.reading),
+    );
+    if (readings.length === 0) return;
+    const nextExpiry = Math.min(
+      ...readings.map((state) => state.reading.fetchedAt + ASSET_BALANCE_FRESHNESS_MS - Date.now()),
+    );
+    if (nextExpiry <= 0) return;
+    const timer = window.setTimeout(
+      () => setBalanceFreshnessTick((tick) => tick + 1),
+      nextExpiry + 1,
+    );
+    return () => window.clearTimeout(timer);
+  }, [assetBalances, balanceFreshnessTick]);
   if (!sameGuardScope(seenScope, activeScope)) {
     // The guard changed. Everything that was produced for the previous one — the
     // open approval, its outcome and error, a staged preset — is invalidated
@@ -370,6 +433,12 @@ export function PolicyForm() {
   ]
     .sort()
     .join(",");
+  const assetBalanceContracts = [
+    ...new Set(
+      effective.assetCaps.map((row) => row.assetContractAddress.trim()).filter(isContractAddress),
+    ),
+  ];
+  const assetBalanceKey = assetBalanceContracts.sort().join(",");
 
   useEffect(() => {
     const addresses = assetMetadataKey === "" ? [] : assetMetadataKey.split(",");
@@ -427,6 +496,57 @@ export function PolicyForm() {
       setMetadataRefreshing((current) => ({ ...current, [contractId]: false }));
     }
   }
+
+  const refreshAssetBalance = useCallback(
+    async (contractId: string) => {
+      const key = scopedBalanceKey(NETWORK.name, guard, contractId);
+      if (!guard || balanceInFlight.current.has(key)) return;
+      balanceInFlight.current.add(key);
+      setBalanceRefreshing((current) => ({ ...current, [key]: true }));
+      try {
+        const result = await readTokenBalance(server, contractId, guard);
+        if (result.ok) {
+          setAssetBalances((current) => ({
+            ...current,
+            [key]: {
+              kind: "success",
+              reading: { balanceStroops: result.value, fetchedAt: Date.now() },
+            },
+          }));
+        } else {
+          setAssetBalances((current) => ({
+            ...current,
+            [key]: { kind: "error", error: result.error },
+          }));
+        }
+      } catch (caught) {
+        const detail = caught instanceof Error ? caught.message : String(caught);
+        setAssetBalances((current) => ({ ...current, [key]: { kind: "error", error: detail } }));
+      } finally {
+        balanceInFlight.current.delete(key);
+        setBalanceRefreshing((current) => ({ ...current, [key]: false }));
+      }
+    },
+    [guard, server],
+  );
+
+  useEffect(() => {
+    if (!guard || assetBalanceKey === "") return;
+    const contracts = assetBalanceKey.split(",");
+    const timer = window.setTimeout(() => {
+      for (const contractId of contracts) {
+        const key = scopedBalanceKey(NETWORK.name, guard, contractId);
+        const state = assetBalances[key];
+        if (
+          !balanceInFlight.current.has(key) &&
+          (state === undefined || (state.kind === "success" && !isAssetBalanceFresh(state.reading)))
+        ) {
+          void refreshAssetBalance(contractId);
+        }
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [assetBalanceKey, assetBalances, guard, refreshAssetBalance]);
 
   const validation = buildPolicyConfig(effective);
   const issues = validation.ok ? [] : validation.issues;
@@ -489,6 +609,46 @@ export function PolicyForm() {
 
   function updateAssetCaps(next: PolicyDraft["assetCaps"], mode: "commit" | "text" = "commit") {
     set("assetCaps", next, mode);
+  }
+
+  function updateAllowlistNote(kind: AllowlistNoteKind, entry: string, note: string) {
+    const currentNotes =
+      policyNotesState !== null && sameGuardScope(policyNotesState.scope, activeScope)
+        ? policyNotesState.notes
+        : activeScope.guard
+          ? loadAllowlistNotes(activeScope.network, activeScope.guard)
+          : {};
+    const next = { ...currentNotes, [allowlistNoteKey(kind, entry)]: note };
+    setPolicyNotesState({ scope: activeScope, notes: next });
+    if (activeScope.guard) saveAllowlistNotes(activeScope.network, activeScope.guard, next);
+  }
+
+  function renderAllowlistNotes(kind: AllowlistNoteKind, text: string, label: string) {
+    const entries = allowlistNoteEntries(text, kind);
+    if (entries.length === 0) return null;
+    return (
+      <div className="field allowlist-notes">
+        <span className="lbl">{label} purpose notes (optional, local only)</span>
+        {entries.map((entry) => {
+          const noteKey = allowlistNoteKey(kind, entry);
+          return (
+            <label className="field" key={noteKey}>
+              <span className="tiny mono breakable">{short(entry, 12, 8)}</span>
+              <input
+                aria-label={`Purpose note for ${kind} ${entry}`}
+                value={policyNotes[noteKey] ?? ""}
+                onChange={(event) => updateAllowlistNote(kind, entry, event.target.value)}
+                placeholder="Why is this entry allowed?"
+              />
+            </label>
+          );
+        })}
+        <span className="hint">
+          Saved in this browser for this guard and network only. Notes are not policy data and are
+          never submitted to the contract.
+        </span>
+      </div>
+    );
   }
 
   /**
@@ -1105,12 +1265,13 @@ export function PolicyForm() {
               </span>
               {defaultNote("assets")}
             </label>
+            {renderAllowlistNotes("asset", effective.assets, "Asset")}
 
             <div className="field">
               <span className="lbl">Per-asset cap overrides</span>
               <span className="hint">
-                Bulk-edit asset contract addresses and positive stroop caps. Imported rows are
-                merged by contract address.
+                Local advisory overrides in integer stroops; these rows are not included in the
+                on-chain policy. Imported rows are merged by contract address.
               </span>
               {defaultNote("assetCaps")}
               {metadataNotice && (
@@ -1193,137 +1354,235 @@ export function PolicyForm() {
                       <th>Max cap (stroops)</th>
                       <th>Symbol</th>
                       <th>Metadata</th>
+                      <th>Guard balance</th>
                       <th aria-label="Actions" />
                     </tr>
                   </thead>
                   <tbody>
-                    {effective.assetCaps.map((row, index) => (
-                      <tr key={row.assetContractAddress}>
-                        <td>
-                          <input
-                            {...validationAttributes("assetCaps")}
-                            id={index === 0 ? policyFieldInputId("assetCaps") : undefined}
-                            aria-label={`Asset contract ${index + 1}`}
-                            value={row.assetContractAddress}
-                            onChange={(event) => {
-                              const next = [...effective.assetCaps];
-                              next[index] = { ...row, assetContractAddress: event.target.value };
-                              updateAssetCaps(next, "text");
-                            }}
-                          />
-                          {assetCapChanges[row.assetContractAddress] && (
-                            <span className="pill ok asset-cap-badge">
-                              {assetCapChanges[row.assetContractAddress]}
-                            </span>
-                          )}
-                        </td>
-                        <td>
-                          <input
-                            {...validationAttributes("assetCaps")}
-                            aria-label={`Maximum cap ${index + 1}`}
-                            inputMode="numeric"
-                            value={row.maxCapStroops}
-                            onChange={(event) => {
-                              const next = [...effective.assetCaps];
-                              next[index] = { ...row, maxCapStroops: event.target.value };
-                              updateAssetCaps(next, "text");
-                            }}
-                          />
-                        </td>
-                        <td>
-                          <input
-                            {...validationAttributes("assetCaps")}
-                            aria-label={`Symbol ${index + 1}`}
-                            value={row.symbol}
-                            onChange={(event) => {
-                              const next = [...effective.assetCaps];
-                              next[index] = { ...row, symbol: event.target.value };
-                              updateAssetCaps(next, "text");
-                            }}
-                          />
-                        </td>
-                        <td>
-                          {(() => {
-                            const metadata = assetMetadata[row.assetContractAddress] ?? null;
-                            const display = describeAssetCapMetadata({
-                              contractId: row.assetContractAddress,
-                              symbol: row.symbol,
-                              maxCapStroops: row.maxCapStroops,
-                              metadata,
-                            });
-                            const tier =
-                              display.source === "live" && display.freshness === "current"
-                                ? "ok"
-                                : display.source === "unavailable" || display.freshness === "stale"
-                                  ? "danger"
-                                  : "warn";
-                            return (
-                              <div className="asset-meta tiny">
-                                {metadata === null ? (
-                                  <span className="muted">{display.sourceLabel}</span>
-                                ) : (
-                                  <>
-                                    <span className={`pill ${tier}`}>{display.source}</span>
-                                    <span className="breakable">
-                                      {metadata.name} ({metadata.symbol}), {metadata.decimals}{" "}
-                                      decimals
+                    {effective.assetCaps.map((row, index) => {
+                      const assetContractId = row.assetContractAddress.trim();
+                      const metadata = assetMetadata[assetContractId] ?? null;
+                      const decimalsVerified =
+                        metadata !== null &&
+                        (metadata.decimalsVerified ?? metadata.source === "live");
+                      const balanceKey = scopedBalanceKey(NETWORK.name, guard, assetContractId);
+                      const balanceState = assetBalances[balanceKey];
+                      const balanceReading =
+                        balanceState?.kind === "success" ? balanceState.reading : null;
+                      const balanceAssessment = assessAssetCapBalance(
+                        row.maxCapStroops,
+                        balanceReading,
+                      );
+                      const displayCap =
+                        decimalsVerified && metadata
+                          ? formatTokenAmount(row.maxCapStroops, metadata.decimals)
+                          : null;
+                      const displayBalance =
+                        decimalsVerified && metadata && balanceReading
+                          ? formatTokenAmount(
+                              balanceReading.balanceStroops.toString(),
+                              metadata.decimals,
+                            )
+                          : null;
+                      return (
+                        <tr key={row.assetContractAddress}>
+                          <td>
+                            <input
+                              {...validationAttributes("assetCaps")}
+                              id={index === 0 ? policyFieldInputId("assetCaps") : undefined}
+                              aria-label={`Asset contract ${index + 1}`}
+                              value={row.assetContractAddress}
+                              onChange={(event) => {
+                                const next = [...effective.assetCaps];
+                                next[index] = { ...row, assetContractAddress: event.target.value };
+                                updateAssetCaps(next, "text");
+                              }}
+                            />
+                            {assetCapChanges[row.assetContractAddress] && (
+                              <span className="pill ok asset-cap-badge">
+                                {assetCapChanges[row.assetContractAddress]}
+                              </span>
+                            )}
+                          </td>
+                          <td>
+                            <input
+                              {...validationAttributes("assetCaps")}
+                              aria-label={`Maximum cap ${index + 1} in stroops; ${
+                                decimalsVerified && metadata
+                                  ? `${metadata.decimals} decimal places`
+                                  : "token precision unknown"
+                              }`}
+                              inputMode="numeric"
+                              value={row.maxCapStroops}
+                              onChange={(event) => {
+                                const next = [...effective.assetCaps];
+                                next[index] = { ...row, maxCapStroops: event.target.value };
+                                updateAssetCaps(next, "text");
+                              }}
+                            />
+                            <div className="hint tiny">
+                              {decimalsVerified && metadata
+                                ? `1 ${metadata.symbol} = ${10n ** BigInt(metadata.decimals)} stroops${
+                                    displayCap === null
+                                      ? ""
+                                      : `; about ${displayCap} ${metadata.symbol}`
+                                  }`
+                                : "Token precision unknown; the exact stroop integer is retained."}
+                            </div>
+                          </td>
+                          <td>
+                            <input
+                              {...validationAttributes("assetCaps")}
+                              aria-label={`Symbol ${index + 1}`}
+                              value={row.symbol}
+                              onChange={(event) => {
+                                const next = [...effective.assetCaps];
+                                next[index] = { ...row, symbol: event.target.value };
+                                updateAssetCaps(next, "text");
+                              }}
+                            />
+                          </td>
+                          <td>
+                            {(() => {
+                              const display = describeAssetCapMetadata({
+                                contractId: row.assetContractAddress,
+                                symbol: row.symbol,
+                                maxCapStroops: row.maxCapStroops,
+                                metadata,
+                              });
+                              const tier =
+                                display.source === "live" && display.freshness === "current"
+                                  ? "ok"
+                                  : display.source === "unavailable" ||
+                                      display.freshness === "stale"
+                                    ? "danger"
+                                    : "warn";
+                              return (
+                                <div className="asset-meta tiny">
+                                  {metadata === null ? (
+                                    <span className="muted">{display.sourceLabel}</span>
+                                  ) : (
+                                    <>
+                                      <span className={`pill ${tier}`}>{display.source}</span>
+                                      <span className="breakable">
+                                        {metadata.name} ({metadata.symbol}),{" "}
+                                        {display.decimalsVerified
+                                          ? `${metadata.decimals} decimals`
+                                          : "precision unknown"}
+                                      </span>
+                                      <div
+                                        className="mono muted breakable"
+                                        title={display.contractId}
+                                      >
+                                        {short(display.contractId, 12, 8)}
+                                      </div>
+                                      {display.approximate && (
+                                        <div className="mono muted">≈ {display.approximate}</div>
+                                      )}
+                                      <div
+                                        className={`${tier === "danger" ? "danger" : "muted"} tiny`}
+                                      >
+                                        {display.sourceLabel}
+                                      </div>
+                                      {display.warning && (
+                                        <div className="tiny muted breakable">
+                                          {display.warning}
+                                        </div>
+                                      )}
+                                    </>
+                                  )}
+                                  <button
+                                    className="secondary tiny"
+                                    type="button"
+                                    aria-label={`Refresh token metadata for ${row.symbol || row.assetContractAddress}`}
+                                    disabled={
+                                      busy ||
+                                      !isContractAddress(assetContractId) ||
+                                      metadataRefreshing[assetContractId] === true
+                                    }
+                                    onClick={() => void refreshAssetMetadata(assetContractId)}
+                                  >
+                                    {metadataRefreshing[assetContractId] ? "Reading…" : "Refresh"}
+                                  </button>
+                                </div>
+                              );
+                            })()}
+                          </td>
+                          <td>
+                            {balanceReading ? (
+                              <>
+                                <div className="mono tiny">
+                                  {displayBalance === null
+                                    ? `${balanceReading.balanceStroops} stroops`
+                                    : `${displayBalance} ${metadata?.symbol} (${balanceReading.balanceStroops} stroops)`}
+                                </div>
+                                <div className="tiny muted">
+                                  Last read {new Date(balanceReading.fetchedAt).toLocaleString()}
+                                  {isAssetBalanceFresh(balanceReading) ? " (fresh)" : " (stale)"}
+                                </div>
+                                {balanceAssessment === "exceeds" && (
+                                  <div className="notice" role="status">
+                                    <strong>Advisory only</strong>
+                                    <span className="tiny">
+                                      Cap for{" "}
+                                      {row.symbol || metadata?.symbol || short(assetContractId)} (
+                                      {short(assetContractId)}) exceeds this guard&apos;s fresh live
+                                      balance as of{" "}
+                                      {new Date(balanceReading.fetchedAt).toLocaleString()}. This
+                                      local override does not alter or claim contract enforcement.
                                     </span>
-                                    <div
-                                      className="mono muted breakable"
-                                      title={display.contractId}
-                                    >
-                                      {short(display.contractId, 12, 8)}
-                                    </div>
-                                    {display.approximate && (
-                                      <div className="mono muted">≈ {display.approximate}</div>
-                                    )}
-                                    <div
-                                      className={`${tier === "danger" ? "danger" : "muted"} tiny`}
-                                    >
-                                      {display.sourceLabel}
-                                    </div>
-                                    {display.warning && (
-                                      <div className="tiny muted breakable">{display.warning}</div>
-                                    )}
-                                  </>
+                                  </div>
                                 )}
-                                <button
-                                  className="secondary tiny"
-                                  type="button"
-                                  aria-label={`Refresh token metadata for ${row.symbol || row.assetContractAddress}`}
-                                  disabled={
-                                    busy ||
-                                    !isContractAddress(row.assetContractAddress) ||
-                                    metadataRefreshing[row.assetContractAddress] === true
-                                  }
-                                  onClick={() =>
-                                    void refreshAssetMetadata(row.assetContractAddress)
-                                  }
-                                >
-                                  {metadataRefreshing[row.assetContractAddress]
-                                    ? "Reading…"
-                                    : "Refresh"}
-                                </button>
+                                {balanceAssessment === "unavailable" && (
+                                  <div className="tiny muted">
+                                    Balance is stale or the cap is not a valid integer; refresh
+                                    before comparing.
+                                  </div>
+                                )}
+                              </>
+                            ) : balanceState?.kind === "error" ? (
+                              <div className="danger tiny" role="alert">
+                                Live balance read failed: {balanceState.error}
                               </div>
-                            );
-                          })()}
-                        </td>
-                        <td>
-                          <button
-                            className="secondary"
-                            type="button"
-                            aria-label={`Remove ${row.symbol || "asset override"}`}
-                            onClick={() =>
-                              updateAssetCaps(
-                                effective.assetCaps.filter((_, itemIndex) => itemIndex !== index),
-                              )
-                            }
-                          >
-                            Remove
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                            ) : !guard ? (
+                              <span className="muted tiny">
+                                Select a guard to read its balance.
+                              </span>
+                            ) : (
+                              <span className="muted tiny">Reading live balance…</span>
+                            )}
+                            <button
+                              className="secondary tiny"
+                              type="button"
+                              aria-label={`Refresh live balance for ${row.symbol || row.assetContractAddress}`}
+                              disabled={
+                                busy ||
+                                !guard ||
+                                !isContractAddress(assetContractId) ||
+                                balanceRefreshing[balanceKey] === true
+                              }
+                              onClick={() => void refreshAssetBalance(assetContractId)}
+                            >
+                              {balanceRefreshing[balanceKey] ? "Reading…" : "Refresh balance"}
+                            </button>
+                          </td>
+                          <td>
+                            <button
+                              className="secondary"
+                              type="button"
+                              aria-label={`Remove ${row.symbol || "asset override"}`}
+                              onClick={() =>
+                                updateAssetCaps(
+                                  effective.assetCaps.filter((_, itemIndex) => itemIndex !== index),
+                                )
+                              }
+                            >
+                              Remove
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               )}
@@ -1343,6 +1602,7 @@ export function PolicyForm() {
               {fieldError("recipients")}
               {defaultNote("recipients")}
             </label>
+            {renderAllowlistNotes("recipient", effective.recipients, "Recipient")}
 
             <div className="checkline">
               <input
@@ -1377,6 +1637,7 @@ export function PolicyForm() {
               </span>
               {defaultNote("protocols")}
             </label>
+            {renderAllowlistNotes("protocol", effective.protocols, "Protocol")}
 
             {/* The picker reads each contract's spec from chain, so a typo'd
               symbol is caught before the policy is installed rather than as a
@@ -1685,6 +1946,10 @@ function PolicyDefaultNote({ note }: { note: PolicyDefaultNote }) {
       </a>
     </span>
   );
+}
+
+function scopedBalanceKey(network: string, guard: string, contractId: string): string {
+  return `${network}\u0000${guard}\u0000${contractId}`;
 }
 
 /**
