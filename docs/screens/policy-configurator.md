@@ -6,7 +6,14 @@ Interactive no-code form for configuring smart account guardrails:
 - **Per-Transaction Spend Cap**: Limits maximum tokens moved in a single call.
 - **Rolling Window Cap & Duration**: Enforces spending limits over a rolling time window (seconds).
 - **Asset Allowlists**: Enforces accepted SAC tokens.
+- **Per-asset cap review**: Shows the exact integer-stroop cap, verified token precision and
+  converted display amount. A read-only live balance comparison is advisory only, includes its
+  freshness, and reports RPC failures instead of treating them as zero. Per-asset overrides remain
+  local and are not included in the on-chain policy.
 - **Recipient Allowlists**: Default-deny recipient address list.
+- **Allowlist purpose notes**: Optional operator-owned notes for asset, recipient and protocol
+  entries, saved locally per guard and network. Notes are not included in policy encoding or
+  presented as chain state.
 - **Protocol & Function Allowlists**: Configures approved contract IDs and method names for arbitrary Soroban calls.
 - **Active Execution Windows**: Restricts execution to specific ledger timestamp intervals.
 - **Pause Switch**: Global pause switch for routine maintenance.
@@ -23,6 +30,14 @@ Interactive no-code form for configuring smart account guardrails:
   [`app/globals.css`](../../app/globals.css) rather than a local palette; `npm test` measures each of them
   against the modal surface and fails below the WCAG 2.1 AA floor of 4.5:1. Warnings (a lower window cap,
   a shortened dead-man grace) reuse the same notice tier as the default-deny banner.
+
+  Asset cap values stay exact integer stroops when token metadata is refreshed. The displayed token
+  amount is recalculated from the refreshed decimal precision, but never written back to the cap field;
+  an operator must edit the integer explicitly to change it. Unknown precision is labelled as
+  unknown and is not used to claim a converted amount; fallback decimals are used only when the
+  decimal value itself was successfully read. A balance comparison is made only for a
+  successful balance read less than 60 seconds old. It is an informational warning about the selected
+  guard's current balance, not a prediction or change to contract enforcement.
 - **Pre-Signature Authorization Summary**: The review dialog pairs the diff with the operation, guard
   address, network and admin account the signature will cover, derived from the transaction about to be
   simulated ([authorization-summary.md](authorization-summary.md)). An install with no summary to show
