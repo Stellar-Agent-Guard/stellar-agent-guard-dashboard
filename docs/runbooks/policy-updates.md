@@ -95,19 +95,19 @@ over.
 
 Field by field:
 
-| Field                               | Meaning                                                                       | Notes                                                                                       |
-| ----------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| **Per-transaction cap**             | Largest single SAC transfer allowed                                           | Blank = no per-transaction cap. Whole units only.                                           |
-| **Rolling-window cap**              | Total spend allowed inside a genuinely rolling window                         | Blank = no rolling cap.                                                                     |
-| **Rolling-window length (seconds)** | How far back the rolling sum looks                                            | Must be non-zero whenever a rolling cap is set.                                             |
-| **Dead-man grace (seconds)**        | Auto-freeze if the agent has not heartbeated within this many seconds         | Blank = DMS off.                                                                            |
-| **Active from / until**             | Unix seconds; restricts execution to an interval                              | Blank both for unrestricted. `until` must be later than `from`.                             |
-| **Assets**                          | SAC token contracts, one per line                                             | Transfers of these tokens get **full recipient and amount enforcement**.                    |
-| **Per-asset cap overrides**         | Bulk-edit asset addresses and positive stroop caps; import/export CSV or JSON | Imported rows are **merged by contract address**; the badge shows what each import changed. |
-| **Recipients**                      | One address per line                                                          | With the allowlist on, a transfer to an unlisted address is refused.                        |
-| **Allow any recipient**             | Turns the recipient allowlist off                                             | Caps still apply.                                                                           |
-| **Protocols**                       | `C…`, or `C…:swap,deposit` for a per-function allowlist                       | One per line. No colon = any function on that contract.                                     |
-| **Start paused**                    | Installs the policy but refuses every call until resumed                      | The safe way to stage a policy change.                                                      |
+| Field                               | Meaning                                                                                                                  | Notes                                                                                                                  |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| **Per-transaction cap**             | Largest single SAC transfer allowed                                                                                      | Blank = no per-transaction cap. Whole units only.                                                                      |
+| **Rolling-window cap**              | Total spend allowed inside a genuinely rolling window                                                                    | Blank = no rolling cap.                                                                                                |
+| **Rolling-window length (seconds)** | How far back the rolling sum looks                                                                                       | Must be non-zero whenever a rolling cap is set.                                                                        |
+| **Dead-man grace (seconds)**        | Auto-freeze if the agent has not heartbeated within this many seconds                                                    | Blank = DMS off.                                                                                                       |
+| **Active from / until**             | Unix seconds; restricts execution to an interval                                                                         | Blank both for unrestricted. `until` must be later than `from`.                                                        |
+| **Assets**                          | SAC token contracts, one per line                                                                                        | Transfers of these tokens get **full recipient and amount enforcement**.                                               |
+| **Per-asset cap overrides**         | Locally review exact integer-stroop caps, token precision, and a fresh guard-balance advisory; import/export CSV or JSON | Imported rows are **merged by contract address**; rows and notes remain local and are not part of the on-chain policy. |
+| **Recipients**                      | One address per line                                                                                                     | With the allowlist on, a transfer to an unlisted address is refused.                                                   |
+| **Allow any recipient**             | Turns the recipient allowlist off                                                                                        | Caps still apply.                                                                                                      |
+| **Protocols**                       | `C…`, or `C…:swap,deposit` for a per-function allowlist                                                                  | One per line. No colon = any function on that contract.                                                                |
+| **Start paused**                    | Installs the policy but refuses every call until resumed                                                                 | The safe way to stage a policy change.                                                                                 |
 
 Beside each optional field, the form now shows the **effective default** the
 contract applies when the field is blank or the toggle is off, with a link to the
@@ -117,6 +117,13 @@ empty protocol list blocks external calls, and blank caps are disabled rather
 than unlimited-but-still-metered.
 
 Two behaviours worth knowing:
+
+- Cap rows retain their exact integer stroop value if refreshed token decimals differ. The
+  human-readable approximation is recalculated; change the integer explicitly if the intended cap
+  should change. Balance warnings use only a successful read less than 60 seconds old, and RPC
+  failures remain visible rather than being treated as zero.
+- Optional purpose notes for assets, recipients, and protocols are stored in this browser under the
+  active guard and network. They are operator annotations, not policy or chain-state claims.
 
 - **`Load installed`** discards your edits and re-reads the chain, so you can start
   over from what is actually live.

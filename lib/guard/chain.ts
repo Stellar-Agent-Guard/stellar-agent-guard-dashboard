@@ -572,6 +572,36 @@ export async function readNativeXlmBalance(
   }
 }
 
+/**
+ * Read a token SAC balance for an account or contract address through Soroban
+ * simulation. Failures remain ReadResult errors; they are never converted to 0.
+ */
+export async function readTokenBalance(
+  server: rpc.Server,
+  tokenContract: string,
+  holder: string,
+): Promise<ReadResult<bigint>> {
+  try {
+    const holderAddress = Address.fromString(holder);
+    return await readContract(
+      server,
+      tokenContract,
+      "balance",
+      [holderAddress.toScVal()],
+      undefined,
+      (retval) => {
+        const value = scValToNative(retval);
+        if (typeof value !== "bigint" || value < 0n) {
+          throw new Error("malformed token balance payload: expected a non-negative integer");
+        }
+        return value;
+      },
+    );
+  } catch (error) {
+    return readFailure(server, "balance()", error);
+  }
+}
+
 export interface WasmIdentity {
   /** The hash the ledger reports for the contract's instance. */
   reportedWasmHash: string | null;
