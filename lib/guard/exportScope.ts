@@ -120,10 +120,31 @@ export const EXPORT_FORMAT_SCHEMAS: readonly ExportFormatSchema[] = [
   },
 ];
 
-export function exportFormatSchema(id: ExportFormatId): ExportFormatSchema {
+/** The outcome of looking up a format by an id the type system has not vouched for. */
+export type ExportFormatLookup =
+  { ok: true; schema: ExportFormatSchema } | { ok: false; error: "unknown-format"; id: string };
+
+/**
+ * Look up a format by an arbitrary string, reporting an unknown id as a value.
+ *
+ * @param id - The candidate format id.
+ * @returns The schema, or a typed `unknown-format` error. Never throws.
+ */
+export function findExportFormatSchema(id: string): ExportFormatLookup {
   const schema = EXPORT_FORMAT_SCHEMAS.find((entry) => entry.id === id);
-  if (!schema) throw new Error(`no export schema for "${id}"`);
-  return schema;
+  return schema ? { ok: true, schema } : { ok: false, error: "unknown-format", id };
+}
+
+/**
+ * The schema for a statically known format id.
+ *
+ * Throws only when the type system was bypassed; use `findExportFormatSchema()`
+ * for an id that arrives as a plain string.
+ */
+export function exportFormatSchema(id: ExportFormatId): ExportFormatSchema {
+  const found = findExportFormatSchema(id);
+  if (!found.ok) throw new Error(`no export schema for "${id}"`);
+  return found.schema;
 }
 
 /**
@@ -172,6 +193,12 @@ export const DIAGNOSTIC_ROW_STATEMENT =
   'A refused simulation reads as one: its origin field is "diagnostic", and it has no ledger, ' +
   "no ledger close time and no transaction hash, because it was never broadcast.";
 
+/** Why a range could not be applied. */
+export type ExportRangeError = "invalid-bound";
+
+/** The range line shown in place of any label when the range could not be applied. */
+export const INVALID_RANGE_LABEL = "Invalid time range — no rows selected";
+
 export interface ExportScope<T extends GuardEvent = GuardEvent> {
   /** Inclusive lower bound actually applied, ISO, or null when unbounded. */
   fromIso: string | null;
@@ -181,6 +208,12 @@ export interface ExportScope<T extends GuardEvent = GuardEvent> {
   rangeLabel: string;
   /** True when neither bound was supplied, i.e. the live tail as displayed. */
   unbounded: boolean;
+  /**
+   * Set when a bound is not a representable instant (NaN, infinite, or outside
+   * what a `Date` can hold). The scope then selects nothing: ignoring the bad
+   * bound would export rows the operator meant to leave out.
+   */
+  rangeError: ExportRangeError | null;
   /**
    * The exact rows the export will be built from. Give these to
    * `eventsToCsv()` / `eventsToJson()` and the counts above are the file's.
@@ -229,15 +262,27 @@ function isWithin(iso: string | null, fromBound: number | null, toBound: number 
   return true;
 }
 
+/** Whether a bound is absent or an instant `Date` can represent. */
+function isUsableBound(unixSecs: number | null): boolean {
+  return unixSecs === null || !Number.isNaN(new Date(unixSecs * 1000).getTime());
+}
+
 function isoOf(unixSecs: number | null): string | null {
-  return unixSecs === null ? null : new Date(unixSecs * 1000).toISOString();
+  if (unixSecs === null || !isUsableBound(unixSecs)) return null;
+  return new Date(unixSecs * 1000).toISOString();
+}
+
+function describeRange(range: TimeRange | null): string {
+  if (range === null) return "Live tail — no time bound";
+  return `${isoOf(range.fromUnixSecs) ?? "the beginning"} → ${isoOf(range.toUnixSecs) ?? "now"}`;
 }
 
 /**
  * Resolve the range into the rows and the numbers to show alongside them.
  *
  * Order is preserved: the export keeps whatever order the feed displayed, so the
- * preview and the file agree on sequence as well as on count.
+ * preview and the file agree on sequence as well as on count. An unusable bound is
+ * reported through `rangeError` with no rows selected, never thrown.
  */
 export function buildExportScope<T extends GuardEvent>(input: {
   events: readonly T[];
@@ -251,9 +296,12 @@ export function buildExportScope<T extends GuardEvent>(input: {
   const fromMs = fromSecs === null ? null : fromSecs * 1000;
   const toMsBound = toSecs === null ? null : toSecs * 1000;
 
+  const rangeError: ExportRangeError | null =
+    isUsableBound(fromSecs) && isUsableBound(toSecs) ? null : "invalid-bound";
+
   const rows: T[] = [];
   let undatedIncluded = 0;
-  for (const event of input.events) {
+  for (const event of rangeError === null ? input.events : []) {
     const instant = eventInstant(event);
     if (instant === null) {
       undatedIncluded += 1;
@@ -264,17 +312,16 @@ export function buildExportScope<T extends GuardEvent>(input: {
   }
 
   const diagnosticRows = rows.filter((event) => event.source === "diagnostic").length;
-  const excludedByRange = input.events.length - rows.length;
+  // No range was applied when it was unusable, so none of the rows fell outside it.
+  const excludedByRange = rangeError === null ? input.events.length - rows.length : 0;
 
   return {
     fromIso: isoOf(fromSecs),
     toIso: isoOf(toSecs),
     unbounded: range === null || (fromSecs === null && toSecs === null),
+    rangeError,
     rangeLabel:
-      input.rangeLabel ??
-      (range === null
-        ? "Live tail — no time bound"
-        : `${isoOf(fromSecs) ?? "the beginning"} → ${isoOf(toSecs) ?? "now"}`),
+      rangeError === null ? (input.rangeLabel ?? describeRange(range)) : INVALID_RANGE_LABEL,
     rows,
     rowCount: rows.length,
     considered: input.events.length,
