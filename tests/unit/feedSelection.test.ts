@@ -531,3 +531,105 @@ describe("the plan drives the supervisor, and reconciliation leaks nothing", () 
     assert.equal(h.live.size, 0, "every listener the plan created was released");
   });
 });
+
+describe("boundaries the selection and the plan must survive", () => {
+  test("a fractional cap is floored, and a negative cap tails nothing instead of crashing", () => {
+    const fractional = planTailSources({
+      registry: REGISTRY,
+      active: GUARD_A,
+      pinned: [],
+      cap: 2.9,
+    });
+    assert.equal(fractional.cap, 2, "a cap is a count, so it is floored to a whole number");
+    assert.equal(fractional.tailed.length, 2);
+
+    const negative = planTailSources({ registry: REGISTRY, active: GUARD_A, pinned: [], cap: -3 });
+    assert.equal(negative.cap, 0);
+    assert.deepEqual(negative.tailed, []);
+    assert.equal(negative.untailed.length, REGISTRY.length);
+  });
+
+  test("addresses are compared trimmed, so a padded registry row is the same guard", () => {
+    const padded = [source(`  ${GUARD_A}  `, "Guard A"), source(GUARD_B, "Guard B")];
+    const plan = planTailSources({
+      registry: padded,
+      active: ` ${GUARD_A} `,
+      pinned: [GUARD_A],
+      cap: 2,
+    });
+    assert.deepEqual(
+      plan.ordered.map((entry) => entry.guard),
+      [GUARD_A, GUARD_B],
+      "the padded row is normalised, not treated as a second guard",
+    );
+    assert.equal(plan.ordered.length, 2, "a padded duplicate cannot buy a second slot");
+    assert.equal(plan.tailed[0]?.label, "Guard A", "the registry label survives the trim");
+  });
+
+  test("an empty registry with no active guard produces an empty plan", () => {
+    const plan = planTailSources({ registry: [], active: "", pinned: [], cap: FEED_GUARD_CAP });
+    assert.deepEqual(plan.ordered, []);
+    assert.deepEqual(plan.tailed, []);
+    assert.deepEqual(plan.untailed, []);
+    assert.equal(plan.cap, FEED_GUARD_CAP);
+  });
+
+  test("a whitespace-only active guard is not added as a phantom source", () => {
+    const plan = planTailSources({ registry: REGISTRY, active: "   ", pinned: [], cap: 2 });
+    assert.equal(plan.ordered.length, REGISTRY.length);
+    assert.deepEqual(
+      plan.tailed.map((entry) => entry.guard),
+      [GUARD_A, GUARD_B],
+      "with no active guard the plan falls back to registry order",
+    );
+  });
+
+  test("prunePinned drops blanks before matching and keeps the operator's order", () => {
+    assert.deepEqual(prunePinned([` ${GUARD_C} `, "", GUARD_A, GUARD_C, "   "], REGISTRY), [
+      GUARD_C,
+      GUARD_A,
+    ]);
+    assert.deepEqual(prunePinned([], REGISTRY), []);
+  });
+
+  test("no storage means no selection, and a save reports that it was not persisted", () => {
+    assert.deepEqual(loadTailSelection({ network: NETWORK, storage: null }), []);
+    assert.equal(saveTailSelection([GUARD_A], { network: NETWORK, storage: null }), false);
+    assert.doesNotThrow(() => clearTailSelection({ network: NETWORK, storage: null }));
+  });
+
+  test("with no injected storage and no browser, nothing is read or written", () => {
+    // Node has no `window`, so the module's default storage is null here — the
+    // same path the server render takes.
+    assert.equal(typeof window, "undefined");
+    assert.deepEqual(loadTailSelection({ network: NETWORK }), []);
+    assert.equal(saveTailSelection([GUARD_A], { network: NETWORK }), false);
+    assert.doesNotThrow(() => clearTailSelection({ network: NETWORK }));
+  });
+
+  test("a storage that refuses removal or writes is survived, not thrown through", () => {
+    const hostile: SelectionStorage = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+      removeItem: () => {
+        throw new Error("SecurityError");
+      },
+    };
+    assert.equal(saveTailSelection([GUARD_A], { network: NETWORK, storage: hostile }), false);
+    assert.doesNotThrow(() => clearTailSelection({ network: NETWORK, storage: hostile }));
+  });
+
+  test("a storage without removeItem is a valid storage for this store", () => {
+    const records = new Map<string, string>();
+    const minimal: SelectionStorage = {
+      getItem: (key) => records.get(key) ?? null,
+      setItem: (key, value) => {
+        records.set(key, value);
+      },
+    };
+    assert.doesNotThrow(() => clearTailSelection({ network: NETWORK, storage: minimal }));
+    assert.deepEqual(loadTailSelection({ network: NETWORK, storage: minimal }), []);
+  });
+});

@@ -1,3 +1,8 @@
+export interface MemoryWiperOptions {}
+
+/**
+ * Callback function signature for registered cleanup work.
+ */
 export type WiperCallback = () => void;
 
 /** What one wipe did, so callers can assert the sensitive state was cleared. */
@@ -28,7 +33,8 @@ class MemoryWiper {
 
   /**
    * Register a cleanup function to be called on wipe.
-   * Returns a function to unregister the callback.
+   * @param cb - The cleanup callback function.
+   * @returns A function to unregister the callback.
    */
   add(cb: WiperCallback): () => void {
     this.callbacks.add(cb);
@@ -37,9 +43,8 @@ class MemoryWiper {
 
   /**
    * Register a mutable byte buffer that holds secret material.
-   *
-   * On wipe every byte of the buffer is overwritten with zero and then read
-   * back to confirm it. Returns a function to unregister the buffer.
+   * @param buffer - The byte buffer to register.
+   * @returns A function to unregister the buffer.
    */
   registerBuffer(buffer: Uint8Array): () => void {
     if (!(buffer instanceof Uint8Array)) {
@@ -50,24 +55,27 @@ class MemoryWiper {
   }
 
   /**
-   * Zero out sensitive state and run all registered cleanup callbacks.
-   *
-   * No secret material is logged or returned; the report carries counts only.
-   * Callback failures are contained so a single broken cleanup cannot stop the
-   * rest of the wipe, and the failure count is reported instead of swallowed.
+   * Clear browser session storage if available.
+   * @returns True if session storage was successfully cleared, false otherwise.
    */
-  wipe(): WipeReport {
-    let sessionStorageCleared = false;
+  private clearSessionStorage(): boolean {
     if (typeof window !== "undefined" && window.sessionStorage) {
       try {
         window.sessionStorage.clear();
-        sessionStorageCleared = true;
+        return true;
       } catch {
         // Storage can be blocked (private mode, sandboxed frame); the wipe
         // still runs the callbacks and buffers below.
       }
     }
+    return false;
+  }
 
+  /**
+   * Execute all registered cleanup callbacks.
+   * @returns An object containing the total callbacks run and the failure count.
+   */
+  private runCallbacks(): { callbacks: number; failedCallbacks: number } {
     let callbacks = 0;
     let failedCallbacks = 0;
     for (const cb of [...this.callbacks]) {
@@ -75,11 +83,17 @@ class MemoryWiper {
       try {
         cb();
       } catch {
-        // Ignore errors during wipe to ensure all callbacks run.
         failedCallbacks += 1;
       }
     }
+    return { callbacks, failedCallbacks };
+  }
 
+  /**
+   * Zero out and verify all registered byte buffers.
+   * @returns An object containing the count of successfully cleared buffers and verification status.
+   */
+  private runBuffers(): { buffersCleared: number; buffersVerified: boolean } {
     let buffersCleared = 0;
     let buffersVerified = true;
     for (const buffer of [...this.buffers]) {
@@ -94,6 +108,17 @@ class MemoryWiper {
         buffersVerified = false;
       }
     }
+    return { buffersCleared, buffersVerified };
+  }
+
+  /**
+   * Zero out sensitive state and run all registered cleanup callbacks.
+   * @returns A report detailing what was cleared during the wipe.
+   */
+  wipe(): WipeReport {
+    const sessionStorageCleared = this.clearSessionStorage();
+    const { callbacks, failedCallbacks } = this.runCallbacks();
+    const { buffersCleared, buffersVerified } = this.runBuffers();
 
     return {
       callbacks,
@@ -106,7 +131,7 @@ class MemoryWiper {
 
   /**
    * Bind the wiper to browser lifecycle events.
-   * Runs the wipe when the page is hidden or before it unloads.
+   * @returns A function to unregister the event listeners.
    */
   registerBrowserEvents(): () => void {
     if (typeof window === "undefined") return () => {};
@@ -122,4 +147,19 @@ class MemoryWiper {
   }
 }
 
-export const memoryWiper = new MemoryWiper();
+const wiperInstance = new MemoryWiper();
+
+export const memoryWiper = Object.assign(
+  function memoryWiper(agentId: string, options?: { force?: boolean }): boolean {
+    wiperInstance.wipe();
+    return true;
+  },
+  {
+    add: (cb: WiperCallback) => wiperInstance.add(cb),
+    wipe: () => wiperInstance.wipe(),
+    registerBuffer: (buffer: Uint8Array) => wiperInstance.registerBuffer(buffer),
+    registerBrowserEvents: () => wiperInstance.registerBrowserEvents(),
+  },
+);
+
+export const memoryWiperInstance = wiperInstance;
