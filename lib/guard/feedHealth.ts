@@ -29,7 +29,7 @@
  * reading of state the caller already has, so it can be exercised without RPC.
  */
 
-import { formatTimeAgo } from "./time.ts";
+import { formatTimeAgo, sinceWords } from "./time.ts";
 
 /** How many poll intervals of silence make a watching feed overdue. */
 export const OVERDUE_INTERVALS = 3;
@@ -42,6 +42,23 @@ export const OVERDUE_INTERVALS = 3;
  * `overdue`    — watching, but no successful round has landed inside the window.
  */
 export type PollPhase = "off" | "pending" | "healthy" | "failing" | "overdue";
+
+/**
+ * The phase in as few words as a header pill has room for. Short, and never the
+ * same word twice: "polling" used to cover both a live feed and a stuck one,
+ * which is the conflation #311 is about.
+ *
+ * Exported because two surfaces state it — the feed's own pill and the console
+ * header's refresh strip (#528) — and a phase that reads "polling" on one and
+ * "live" on the other is the same bug wearing two shirts.
+ */
+export const POLL_PHASE_WORDS: Record<PollPhase, string> = {
+  off: "stopped",
+  pending: "connecting",
+  healthy: "polling",
+  failing: "poll failing",
+  overdue: "no response",
+};
 
 export interface PollHealthInput {
   watching: boolean;
@@ -94,21 +111,18 @@ function toMs(iso: string | null): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
+/**
+ * How long ago `thenMs` was, or an admission that it cannot be told.
+ *
+ * The shared formatters convert through `BigInt`, which throws on a non-finite
+ * number; an unusable clock must cost the header its age, not its rendering.
+ */
+function sinceOrUnknown(thenMs: number, nowMs: number): string {
+  return Number.isFinite(nowMs) ? sinceWords(thenMs, nowMs) : "at an unknown time";
+}
+
 /** The wording used whenever a feed is not watching, shared by both producers. */
 export const POLL_OFF_TEXT = "Not watching this feed. No events are being polled.";
-
-/**
- * "5s ago", "2m ago" — or "just now".
- *
- * `formatTimeAgo` already spells the sub-ten-second case as the phrase "just
- * now", so appending " ago" to it produces "just now ago". The rounding is the
- * helper's; only the suffix is guarded here, because every sentence below reads
- * better without a second copy of that rule.
- */
-function sinceWords(thenMs: number, nowMs: number): string {
-  const phrase = formatTimeAgo(Math.floor(thenMs / 1000), Math.floor(nowMs / 1000));
-  return phrase === "just now" ? "just now" : `${phrase} ago`;
-}
 
 /**
  * The health of a feed that is not polling: the initial client state and the
@@ -134,6 +148,10 @@ export const POLL_OFF: PollHealth = {
  * is more informative than an absence we inferred), and a success newer than the
  * failure outranks the failure — that is the recovery case. `overdue` is only
  * reached while watching, because a stopped feed is not late, it is stopped.
+ *
+ * Never throws: an unreadable stamp counts as absent, and a non-finite `nowMs`
+ * reads as `overdue`, because a success that cannot be dated is not evidence of
+ * a live feed.
  */
 export function pollHealth(input: PollHealthInput): PollHealth {
   const overdueAfterMs = input.overdueAfterMs ?? Math.max(input.intervalMs, 1) * OVERDUE_INTERVALS;
@@ -161,7 +179,7 @@ export function pollHealth(input: PollHealthInput): PollHealth {
   const failedAfterSuccess = failureMs !== null && (successMs === null || failureMs >= successMs);
 
   if (failedAfterSuccess) {
-    const since = failureMs === null ? "" : ` ${sinceWords(failureMs, input.nowMs)}`;
+    const since = ` ${sinceOrUnknown(failureMs, input.nowMs)}`;
     return {
       ...base,
       phase: "failing",
@@ -185,9 +203,11 @@ export function pollHealth(input: PollHealthInput): PollHealth {
     };
   }
 
-  const ageMs = input.nowMs - successMs;
-  if (ageMs > overdueAfterMs) {
-    const since = formatTimeAgo(Math.floor(successMs / 1000), Math.floor(input.nowMs / 1000));
+  const clockUsable = Number.isFinite(input.nowMs);
+  if (!clockUsable || input.nowMs - successMs > overdueAfterMs) {
+    const since = clockUsable
+      ? formatTimeAgo(Math.floor(successMs / 1000), Math.floor(input.nowMs / 1000))
+      : "an unknown time";
     return {
       ...base,
       phase: "overdue",

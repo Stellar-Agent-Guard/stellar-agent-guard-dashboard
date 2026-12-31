@@ -145,6 +145,8 @@ function contextFor() {
       cappedLabels: [],
       health: POLL_OFF,
       gaps: [],
+      failures: [],
+      refresh: async () => null,
     },
     stream: { paused: false, pendingCount: 0, dropped: 0 },
     startWatching: () => {},
@@ -263,10 +265,10 @@ test("a committed lifecycle row and a diagnostic row are distinguishable", async
 test("severity is an attribute on the row, not a rearrangement of its cells", async () => {
   // No layout shift: the row's child elements and their order are exactly what
   // they were before severity existed — the tier rides on the <tr>'s attributes.
-  // Six cells: Event, Decision, Guard, Source, Time, Transaction.
+  // Seven cells: Event, Decision, Guard, Source, Time, Transaction, Actions.
   const rendered = await renderFeed([BLOCKED, ALLOWED, LIFECYCLE, UNDETERMINED]);
   try {
-    const expected = ["TD", "TD", "TD", "TD", "TD", "TD"];
+    const expected = ["TD", "TD", "TD", "TD", "TD", "TD", "TD"];
     for (const row of rendered.rows()) {
       assert.deepEqual(
         Array.from(row.children).map((cell) => cell.tagName),
@@ -313,4 +315,72 @@ test("the stylesheet defines the tiers from the shared tokens", () => {
   assert.doesNotMatch(css, /severity-allowed\s+td:first-child/);
   assert.doesNotMatch(css, /severity-lifecycle\s+td:first-child/);
   assert.match(css, /@media print[\s\S]*severity-blocked td:first-child/);
+});
+
+// ── Pure-function boundaries ────────────────────────────────────────────────
+
+test("severityFor reads the decoded result only: a reason string cannot re-tier a row", () => {
+  // The reason vocabulary is not parsed. An allowed decision that happens to
+  // carry an alarming reason string stays allowed, so a reason rename cannot
+  // silently move rows between tiers.
+  const allowedWithAlarmingReason = event({
+    kind: "auth_checked",
+    source: "diagnostic",
+    topic: "event_auth_checked",
+    ledger: null,
+    transactionHash: null,
+    decision: {
+      result: "allowed",
+      reason: "per_tx_cap_exceeded",
+      source: "diagnostic",
+    } as GuardEvent["decision"],
+  });
+  assert.equal(severityFor(allowedWithAlarmingReason), "allowed");
+});
+
+test("an unrecognised decision result degrades to the stream, not to a crash", () => {
+  const unknown = (source: "ledger" | "diagnostic") =>
+    event({
+      kind: "auth_checked",
+      source,
+      // A result value this build has never seen, as a future SDK could hand
+      // back. The cast is the point: the derivation must not rely on the union
+      // being closed.
+      decision: {
+        result: "unrecognised",
+        reason: null,
+        source,
+      } as unknown as GuardEvent["decision"],
+    });
+  assert.equal(severityFor(unknown("diagnostic")), "diagnostic");
+  assert.equal(severityFor(unknown("ledger")), "lifecycle");
+});
+
+test("a null decision reads from the stream alone", () => {
+  assert.equal(
+    severityFor(event({ kind: "auth_checked", source: "ledger", decision: null })),
+    "lifecycle",
+  );
+  assert.equal(
+    severityFor(event({ kind: "auth_checked", source: "diagnostic", decision: null })),
+    "diagnostic",
+  );
+});
+
+test("every severity has exactly one tier, drawn from the shared token set", () => {
+  assert.deepEqual(Object.keys(SEVERITY_TIER).sort(), [
+    "allowed",
+    "blocked",
+    "diagnostic",
+    "lifecycle",
+  ]);
+  const allowedTiers = ["danger", "warn", "neutral"];
+  for (const tier of Object.values(SEVERITY_TIER)) {
+    assert.ok(allowedTiers.includes(tier), `unexpected tier ${tier}`);
+  }
+  // Every row the derivation can produce has a tier: there is no severity that
+  // would render unstyled.
+  for (const one of [BLOCKED, ALLOWED, LIFECYCLE, UNDETERMINED]) {
+    assert.ok(severityFor(one) in SEVERITY_TIER);
+  }
 });
