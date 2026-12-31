@@ -18,6 +18,7 @@ import {
   readWalletScope,
   walletProviderDescriptor,
   type WalletProviderId,
+  type WalletScope,
 } from "../lib/guard/walletConnector.ts";
 import {
   collectWalletDiagnostics,
@@ -679,12 +680,15 @@ export function WalletPickerModal({
   connecting,
   onClose,
   onChoose,
+  scope,
 }: {
   availableProviders: WalletProviderId[];
   currentProvider: WalletProviderId | null;
   connecting: boolean;
   onClose: () => void;
   onChoose: (provider: WalletProviderId) => void;
+  /** The injected wallet objects; defaults to the live window (read, never called). */
+  scope?: Pick<WalletScope, "xbull"> | null;
 }) {
   const activeNetwork = useActiveNetwork();
   return (
@@ -735,6 +739,7 @@ export function WalletPickerModal({
                   <strong>{descriptor.name}</strong>
                   {isCurrent && <span className="pill ok"> current</span>}
                   <div className="tiny muted">{descriptor.blurb}</div>
+                  <SigningStepList path={pathFor(descriptor.id)} />
                 </div>
                 <div className="row">
                   {detected ? (
@@ -757,7 +762,15 @@ export function WalletPickerModal({
               </div>
             );
           })}
+          <div data-testid="signing-path-external-xdr">
+            <strong>{external.name}</strong>
+            <div className="tiny muted">{external.how}</div>
+            <SigningStepList path={external} />
+          </div>
         </div>
+        <p className="tiny muted" data-testid="signing-path-boundary" style={{ marginTop: 10 }}>
+          {SIGNING_PATH_BOUNDARY}
+        </p>
         <div className="row" style={{ marginTop: 12 }}>
           <button className="secondary" data-testid="cancel-wallet-picker" onClick={onClose}>
             Cancel (Keep observing)
